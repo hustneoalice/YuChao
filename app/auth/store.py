@@ -11,6 +11,27 @@ from pathlib import Path
 from ..config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS monitor_tasks (
+    user_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (user_id,id)
+);
+CREATE TABLE IF NOT EXISTS monitor_task_deliveries (
+    user_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    day TEXT NOT NULL,
+    status TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id,task_id,symbol,kind,day)
+);
+
+CREATE INDEX IF NOT EXISTS monitor_task_delivery_recent
+    ON monitor_task_deliveries(user_id,task_id,updated_at DESC);
 CREATE TABLE IF NOT EXISTS monitor_deliveries (
     user_id TEXT NOT NULL,
     symbol TEXT NOT NULL,

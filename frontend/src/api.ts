@@ -100,7 +100,20 @@ export interface WatchItem {
   ts?: string | null; notes?: WatchNoteItem[];
 }
 export interface CardItem { card_id: string; enabled: boolean; sort: number; mode: string }
+export interface MonitorTaskInput {
+  name: string; source: "symbols" | "group"; group: string; groups?: string[];
+  symbols: { symbol: string; name: string }[];
+  rule: "kd" | "dkx" | "macd"; enabled: boolean; push: boolean;
+}
+export interface MonitorTask extends MonitorTaskInput {
+  id: string; members: { symbol: string; name: string }[]; member_count: number;
+  last_delivery?: { symbol: string; kind: string; day: string; status: string; updated_at: number } | null;
+}
 export const meApi = {
+  monitorTasks: () => req<{ items: MonitorTask[]; groups: string[]; watchlist: WatchItem[] }>("/me/monitor/tasks"),
+  createMonitorTask: (task: MonitorTaskInput) => req<MonitorTask>("/me/monitor/tasks", { method: "POST", body: task }),
+  updateMonitorTask: (id: string, task: MonitorTaskInput) => req<MonitorTask>(`/me/monitor/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: task }),
+  deleteMonitorTask: (id: string) => req<{ ok: boolean }>(`/me/monitor/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   prefs: () => req<{ prefs: Record<string, unknown> }>("/me/prefs"),
   putPrefs: (prefs: Record<string, unknown>) =>
     req<{ prefs: Record<string, unknown> }>("/me/prefs", { method: "PUT", body: { prefs } }),

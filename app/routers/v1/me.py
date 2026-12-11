@@ -1,7 +1,7 @@
 """F04/F10/F11 · 按用户设置端点：偏好 / 自选 / 功能卡 / 大模型 BYOK / 飞书推送。"""
 from fastapi import APIRouter, Depends
 
-from ...auth import deps, service
+from ...auth import deps, service, monitor_tasks
 from ...auth.deps import resolve_token
 from ...contracts.auth import (CardsIn, CardsOut, FeishuIn, FeishuOut, LlmIn,
                                LlmOut, LlmTestIn, PrefsIn, PrefsOut, TestOut,
@@ -172,3 +172,24 @@ def monitor_events(user: dict = Depends(_user)):
 @router.get("/me/monitor/liangdian", summary="预览两点乾坤全市场命中结果，不推送")
 def preview_liangdian(user: dict = Depends(_user), conn=Depends(get_conn)):
     return integrations.liangdian_scan(conn, ready_only=True)
+
+
+@router.get("/me/monitor/tasks", summary="当前用户的多股票监控任务")
+def get_monitor_tasks(user: dict = Depends(_user)):
+    return monitor_tasks.list_tasks(user["id"])
+
+
+@router.post("/me/monitor/tasks", summary="创建多股票或分组监控任务")
+def create_monitor_task(body: monitor_tasks.TaskIn, user: dict = Depends(_user)):
+    return monitor_tasks.save_task(user["id"], body)
+
+
+@router.put("/me/monitor/tasks/{task_id}", summary="修改或暂停监控任务")
+def update_monitor_task(task_id: str, body: monitor_tasks.TaskIn, user: dict = Depends(_user)):
+    return monitor_tasks.save_task(user["id"], body, task_id)
+
+
+@router.delete("/me/monitor/tasks/{task_id}", summary="删除监控任务，保留历史推送记录")
+def delete_monitor_task(task_id: str, user: dict = Depends(_user)):
+    monitor_tasks.delete_task(user["id"], task_id)
+    return {"ok": True}

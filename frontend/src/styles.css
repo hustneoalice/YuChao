@@ -2917,3 +2917,20 @@ body.mobile #page-etfupdown .etf-main .tp-table{flex:none;max-height:60vh}
 .ms-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .ms-row .field{flex:1;min-width:180px;max-width:400px}
 #mon-strategy-panel .mon-table{min-height:140px}
+
+/* 多股票任务：沿用监控页控件，表单与列表各自可滚动。 */
+#mon-task-panel{overflow:auto}
+#mon-task-panel .mon-table{flex:none;min-height:160px}
+.mt-channel{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px}
+.mt-form{margin:8px 14px 14px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2)}
+.mt-fields{padding:14px;display:grid;gap:14px;max-width:860px}
+.mt-fields>label,.mt-fields>div>label:not(.mon-push-toggle){display:grid;gap:6px;font-size:12px}
+.mt-fields .field{width:100%;min-width:0;box-sizing:border-box}
+.mt-fields p{margin:0;line-height:1.7}
+.mt-watchlist{display:flex;flex-wrap:wrap;gap:10px 18px;padding:12px 0}
+.mt-fields summary{cursor:pointer;font-size:12px}
+.mt-search-list{max-height:210px;overflow:auto}
+#mt-selected{padding:8px 0}
+#mt-editor{flex:none}
+#mt-error{color:var(--down)}
+#mt-list td:nth-child(3){white-space:normal;max-width:300px;overflow-wrap:anywhere}

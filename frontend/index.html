@@ -684,9 +684,11 @@
         </div>
       </div>
       <div class="mon-tabs" role="tablist" aria-label="监控范围">
-        <button class="hbtn on" id="mon-tab-stock" role="tab" data-monitor-tab="stock" aria-selected="true" aria-controls="mon-stock-panel">个股监控</button>
+        <button class="hbtn on" id="mon-tab-tasks" role="tab" data-monitor-tab="tasks" aria-selected="true" aria-controls="mon-task-panel">监控任务</button>
+        <button class="hbtn" id="mon-tab-stock" role="tab" data-monitor-tab="stock" aria-selected="false" aria-controls="mon-stock-panel">个股监控</button>
         <button class="hbtn" id="mon-tab-strategy" role="tab" data-monitor-tab="strategy" aria-selected="false" aria-controls="mon-strategy-panel">全市场策略</button>
       </div>
+      <div class="panel mon-panel" id="mon-task-panel" role="tabpanel" aria-labelledby="mon-tab-tasks"></div>
       <div class="panel mon-panel" id="mon-stock-panel" role="tabpanel" aria-labelledby="mon-tab-stock">
         <div class="phead2">
           <h3>监控列表</h3>

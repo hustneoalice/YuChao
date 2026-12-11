@@ -6,7 +6,9 @@ import { closeModals, openModal, toast } from "../ui";
 import { stockSearch } from "../searchbox";
 import { loadMonitorStrategies } from "./monitor-strategies";
 
-let activeTab = "stock";
+import { initMonitorTasks, loadMonitorTasks } from "./monitor-tasks";
+
+let activeTab = "tasks";
 function selectTab(tab: string): void {
   activeTab = tab;
   document.querySelectorAll<HTMLElement>("[data-monitor-tab]").forEach(b => {
@@ -14,9 +16,11 @@ function selectTab(tab: string): void {
     b.classList.toggle("on", selected);
     b.setAttribute("aria-selected", String(selected));
   });
+  document.getElementById("mon-task-panel")!.style.display = tab === "tasks" ? "flex" : "none";
   document.getElementById("mon-stock-panel")!.style.display = tab === "stock" ? "flex" : "none";
   document.getElementById("mon-stock-actions")!.style.display = tab === "stock" ? "flex" : "none";
   document.getElementById("mon-strategy-panel")!.style.display = tab === "strategy" ? "flex" : "none";
+  if (tab === "tasks") void loadMonitorTasks();
   if (tab === "strategy") void loadMonitorStrategies();
 }
 
@@ -216,11 +220,13 @@ async function pushNow(): Promise<void> {
 }
 
 export function loadMonitor(): void {
-  if (activeTab === "strategy") void loadMonitorStrategies();
+  if (activeTab === "tasks") void loadMonitorTasks();
+  else if (activeTab === "strategy") void loadMonitorStrategies();
   else void pullServer().then(() => scan(false));
 }
 
 export function initMonitor(): void {
+  initMonitorTasks();
   document.querySelectorAll<HTMLElement>("[data-monitor-tab]").forEach(b => b.addEventListener("click", () => selectTab(b.dataset.monitorTab!)));
   document.addEventListener("yc:monitor-add", (e) => {
     const row = (e as CustomEvent<{symbol: string; name: string}>).detail;
@@ -239,8 +245,10 @@ export function initMonitor(): void {
     render();
     void pullServer().then(() => scan(true));
     if (activeTab === "strategy") void loadMonitorStrategies();
+    if (activeTab === "tasks") void loadMonitorTasks();
   });
   void pullServer();
+  selectTab("tasks");
   setInterval(() => {
     const page = document.getElementById("page-monitor");
     if (activeTab === "stock" && !document.hidden && page && getComputedStyle(page).display !== "none") void scan(true);
