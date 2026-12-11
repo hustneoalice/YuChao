@@ -68,6 +68,7 @@
     <a data-page="motion" data-ic="lightning" data-t="主力动向" data-sz="21"></a>
     <a data-page="chase" data-ic="rocket" data-t="涨停追击" data-sz="21"></a>
     <a data-page="watchlist" data-ic="star" data-t="自选" data-sz="21"></a>
+    <a data-page="monitor" data-ic="bell" data-t="监控" data-sz="21"></a>
     <a data-page="targets" data-ic="funnel" data-t="目标" data-sz="21"></a>
     <a data-page="sectors" data-ic="squares-four" data-t="板块" data-sz="21"></a>
     <a data-page="corepicks" data-ic="target" data-t="核心标" data-sz="21"></a>
@@ -671,6 +672,46 @@
       <div class="sdrop" id="sres"></div>
     </section>
 
+    <!-- ═══════════ 个股监控 ═══════════ -->
+    <section class="page" id="page-monitor">
+      <div class="phead">
+        <span class="crumb">监控 /</span><h1>监控</h1>
+        <span class="sp"></span>
+        <div id="mon-stock-actions" class="mon-actions">
+        <button class="hbtn" id="mon-push" data-ic="paper-plane-tilt" data-sz="13" title="手动发送当前命中信号，不受自动提醒去重限制（需登录并配置飞书机器人）">推送飞书</button>
+        <button class="hbtn" id="mon-refresh" data-ic="arrows-clockwise" data-sz="13">扫描</button>
+        <button class="hbtn primary" id="mon-add" data-ic="plus" data-sz="13">添加个股</button>
+        </div>
+      </div>
+      <div class="mon-tabs" role="tablist" aria-label="监控范围">
+        <button class="hbtn on" id="mon-tab-stock" role="tab" data-monitor-tab="stock" aria-selected="true" aria-controls="mon-stock-panel">个股监控</button>
+        <button class="hbtn" id="mon-tab-strategy" role="tab" data-monitor-tab="strategy" aria-selected="false" aria-controls="mon-strategy-panel">全市场策略</button>
+      </div>
+      <div class="panel mon-panel" id="mon-stock-panel" role="tabpanel" aria-labelledby="mon-tab-stock">
+        <div class="phead2">
+          <h3>监控列表</h3>
+          <span class="sub" id="mon-count">共 0 只</span>
+          <span class="sp"></span>
+          <label class="mon-push-toggle" title="交易时段每30秒检查，命中后推送飞书；同一股票每条规则每日一次（需登录并配置机器人）">
+            <input type="checkbox" id="mon-push-on">自动推送飞书
+          </label>
+          <span class="sub" id="mon-status"></span>
+        </div>
+        <div class="mon-hint">
+          <span>日线 KD（9/3/3）与 DKX（20/10）独立监控：上一日快线≤慢线，盘中快线>慢线</span>
+          <span>每30秒检查；盘中信号可能消失，同一规则每日提醒一次。MACD 背离沿用拐点确认规则；KD 参数独立固定为9/3/3。</span>
+        </div>
+        <div class="mon-table" id="mon-wrap"></div>
+        <div class="mon-empty" id="mon-empty">
+          <span data-ic="bell" data-sz="30"></span>
+          <b>还没有监控标的</b>
+          <p>添加个股后，可同时勾选 KD 金叉、DKX 金叉、MACD 背离。</p>
+          <button class="hbtn primary" id="mon-empty-add" data-ic="plus" data-sz="13">添加个股</button>
+        </div>
+      </div>
+      <div class="panel mon-panel" id="mon-strategy-panel" role="tabpanel" aria-labelledby="mon-tab-strategy" style="display:none"></div>
+    </section>
+
     <!-- ═══════════ 设置 ═══════════ -->
     <section class="page" id="page-settings">
       <div class="phead">
@@ -708,6 +749,7 @@
       <a data-page="mainforce"><span data-ic="force" data-sz="21"></span><span>主力军情</span></a>
       <a data-page="motion"><span data-ic="lightning" data-sz="21"></span><span>主力动向</span></a>
       <a data-page="chase"><span data-ic="rocket" data-sz="21"></span><span>涨停追击</span></a>
+      <a data-page="monitor"><span data-ic="bell" data-sz="21"></span><span>监控</span></a>
       <a data-page="sectors"><span data-ic="squares-four" data-sz="21"></span><span>板块</span></a>
       <a data-page="corepicks"><span data-ic="target" data-sz="21"></span><span>核心标</span></a>
       <a data-page="etfupdown"><span data-ic="chart-line" data-sz="21"></span><span>ETF 逻辑</span></a>
@@ -809,6 +851,15 @@
     </div>
     <div class="add-bulk-hint" id="add-bulk-hint"></div>
   </div>
+  <div class="acts"><button class="hbtn" data-close>完成</button></div>
+</div>
+
+<div class="modal" id="modal-mon">
+  <div class="mhead"><h3>添加监控</h3><span class="sp"></span>
+    <button class="mclose" data-close><span data-ic="x" data-sz="13"></span></button></div>
+  <p class="mdesc">支持代码 / 名称 / 拼音缩写；添加后默认同时监控 KD 金叉、DKX 金叉与 MACD 背离，可在列表里分别取消。</p>
+  <input class="field" id="mon-search" placeholder="代码 / 名称 / 拼音" style="width:100%">
+  <div style="margin-top:10px;max-height:300px;overflow:auto" id="mon-list"></div>
   <div class="acts"><button class="hbtn" data-close>完成</button></div>
 </div>
 

@@ -648,15 +648,15 @@ def _dkx_sql(live_date: Optional[str]) -> str:
         " SELECT symbol, close FROM s ORDER BY symbol, date")
 
 
-def dkx_cross_ago(closes: list[float]) -> tuple[Optional[int], Optional[int]]:
-    """最近一次 DKX 金叉/死叉距今天数（0=当日，None=窗口内未出现）。
+def dkx_state(closes: list[float]) -> tuple[Optional[int], Optional[int], Optional[bool]]:
+    """最近一次 DKX 金叉/死叉距今天数 + 当前是否在 MADKX 上方（0=当日，None=窗口内未出现）。
 
     DKX = Σ close[i-j]·(20-j) / 210；MADKX = DKX 的 10 日均值。
     DKX 上穿 MADKX → 金叉，下穿 → 死叉；等号归入穿越（与前端绘制同规则）。"""
     n, m = _DKX_N, _DKX_M
     L = len(closes)
     if L < n + m - 1:
-        return None, None
+        return None, None, None
     wsum = n * (n + 1) / 2
     dkx: list[Optional[float]] = [None] * L
     for i in range(n - 1, L):
@@ -674,6 +674,15 @@ def dkx_cross_ago(closes: list[float]) -> tuple[Optional[int], Optional[int]]:
             gold = ago if gold is None else min(gold, ago)
         elif prev >= prev_mad and dkx[i] < mad[i]:
             death = ago if death is None else min(death, ago)
+    above = None
+    if dkx[-1] is not None and mad[-1] is not None:
+        above = dkx[-1] > mad[-1]
+    return gold, death, above
+
+
+def dkx_cross_ago(closes: list[float]) -> tuple[Optional[int], Optional[int]]:
+    """DKX 金叉/死叉距今天数（兼容旧调用，口径同 `dkx_state`）。"""
+    gold, death, _above = dkx_state(closes)
     return gold, death
 
 

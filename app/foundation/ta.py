@@ -72,6 +72,17 @@ def _ema_from(vals, n, mask):
     return out
 
 
+def macd_series(close: list[float]) -> tuple[list, list, list]:
+    """MACD(12,26,9) 全序列：DIF / DEA / 柱（2×(DIF−DEA)），与 compute('macd') 同口径。"""
+    n = len(close)
+    ef, es = _ema(close, 12), _ema(close, 26)
+    dif = [None if ef[i] is None or es[i] is None else ef[i] - es[i] for i in range(n)]
+    valid = [d if d is not None else 0. for d in dif]
+    dea = _ema_from(valid, 9, dif)
+    hist = [None if dif[i] is None or dea[i] is None else (dif[i] - dea[i]) * 2 for i in range(n)]
+    return dif, dea, hist
+
+
 def _last(vals):
     for v in reversed(vals or []):
         if v is not None:
@@ -187,11 +198,7 @@ def compute(key, bars, dates):
         return {"mid": _r(m), "up": _r(u), "low": _r(l), "close": _r(c), "state": state}
 
     if key == "macd":
-        ef, es = _ema(close, 12), _ema(close, 26)
-        dif = [None if ef[i] is None or es[i] is None else ef[i] - es[i] for i in range(n)]
-        valid = [d if d is not None else 0. for d in dif]
-        dea = _ema_from(valid, 9, dif)
-        hist = [None if dif[i] is None or dea[i] is None else (dif[i] - dea[i]) * 2 for i in range(n)]
+        dif, dea, hist = macd_series(close)
         prev_hist = hist[-2] if n >= 2 else None
         state = "数据不足"
         if dif[-1] is not None and dea[-1] is not None:

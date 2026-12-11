@@ -784,6 +784,27 @@ def targets(conds: str = Query(default="vol,short,mid,up20",
                          data_date=gate["data_date"], lag=gate["lag"])
 
 
+@router.get("/market/monitor", summary="个股实时监控：KD / DKX 金叉 + MACD 背离（日线）")
+def monitor(
+    symbols: str = Query(description="逗号分隔代码，最多 60 只（兼容 600519.SH / sh.600519）"),
+    conn=Depends(get_conn),
+):
+    """只算信号、不落表：KD / DKX 金叉（当日盘中）与 MACD 背离（价格拐点与
+    DIF 拐点反向，第二个拐点在最近 10 个交易日）。口径见 foundation/stock_monitor.py。"""
+    from ...foundation import stock_monitor
+    codes: list[str] = []
+    for raw in symbols.split(","):
+        s = raw.strip().upper()
+        code = normalize_symbol(s)
+        if not _re.fullmatch(r"\d{6}", code):
+            # normalize_symbol 对 sh.600000 会返回 SH；退回从原串里取 6 位数字
+            m = _re.search(r"\d{6}", s)
+            code = m.group(0) if m else ""
+        if code and code not in codes:
+            codes.append(code)
+    return stock_monitor.scan(conn, codes) if codes else {"as_of": None, "items": [], "total": 0}
+
+
 def _target_scan(conn, conds: str, values: Optional[str],
                  trend_mode: str, trend_recent: int,
                  trend_still_above: bool, trend_above_days: int,

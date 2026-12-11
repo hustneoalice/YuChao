@@ -177,6 +177,7 @@ class FeishuOut(BaseModel):
     has_secret: bool = False
     push_enabled: bool = False
     push_times: list[str] = Field(default_factory=list)
+    push_last: str = ""                     # 最近成功的两点乾坤定时推送时段
 
 
 class TestOut(BaseModel):

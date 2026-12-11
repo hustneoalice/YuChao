@@ -347,7 +347,7 @@ def fetch_qt_batch(codes: List[str], progress=None, cancel=None) -> Dict[str, Tu
 
 
 def fetch_qt_snapshot(codes: List[str], progress=None, cancel=None, expected_date=None,
-                      with_date: bool = False) -> Dict[str, Tuple]:
+                      with_date: bool = False, with_time: bool = False) -> Dict[str, Tuple]:
     """腾讯 qt 全字段快照 → {sym: 快照元组}（全景大页 market_snapshot 专用）。
 
     字段口径（qt payload 下标实测）：[3]现价 [4]昨收 [5]今开 [6]成交量(手)
@@ -359,6 +359,7 @@ def fetch_qt_snapshot(codes: List[str], progress=None, cancel=None, expected_dat
      amplitude, bid1, bid1_vol, ask1, ask1_vol, outer_vol, inner_vol,
      market_value, circ_value)。with_date=True 时末尾追加快照归属日
     （YYYY-MM-DD，来自 p[30] 时间戳；解析失败为 None）。
+    with_time=True 时再追加完整报价时间 YYYY-MM-DD HH:MM:SS（用于实时监控新鲜度校验）。
     指数同样适用（涨跌停/换手等为空，写入侧按 kind 兜底 0）。"""
     out: Dict[str, Tuple] = {}
     from .http import tx_symbol
@@ -406,6 +407,11 @@ def fetch_qt_snapshot(codes: List[str], progress=None, cancel=None, expected_dat
                 qd = (f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}"
                       if len(ts) >= 8 and ts[:8].isdigit() else None)
                 row = row + (qd,)
+            if with_time:
+                ts = p[30]
+                qt = (f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}:{ts[12:14]}"
+                      if len(ts) == 14 and ts.isdigit() else None)
+                row = row + (qt,)
             out[sym] = row
         _emit(progress, done=min(i + _QT_BATCH, total), total=total,
               log=f"快照 [{min(i + _QT_BATCH, total)}/{total}]")
@@ -467,8 +473,12 @@ def fetch_kline_em(code: str, count: int = 3000, fqt: int = 0) -> List[Dict[str,
     return rows
 
 
-def fetch_kline_tx(code: str, count: int = 3200, fqt: str = "") -> List[Dict[str, Any]]:
+def fetch_kline_tx(code: str, count: int = 3200, fqt: str = "",
+                   end: str | None = None) -> List[Dict[str, Any]]:
     """腾讯 fqkline 日线（不复权原始价）→ [{t,o,h,l,c,v,amount,...}]（主车道）。
+
+    end 非空时只取截至该日（含）的单页，供调用方按日期往回翻页（前复权序列
+    单页根数有另一条硬顶，长历史必须翻页）。
 
     单车道内 4 个域名轮换（1.0 kline_lanes 教训：单端点被 WAF 拦会让全市场
     增量「跑得飞快但一个都写不进去」）。v 换算成股：科创板（688/689）腾讯
@@ -486,7 +496,9 @@ def fetch_kline_tx(code: str, count: int = 3200, fqt: str = "") -> List[Dict[str
     if not tx:
         return []
     klines: list = []
-    if count <= _TX_MAX_PAGE:
+    if end:
+        klines = _tx_raw_bars(tx, end, min(count, _TX_MAX_PAGE), fqt)
+    elif count <= _TX_MAX_PAGE:
         klines = _tx_raw_bars(tx, None, count, fqt)
     else:
         klines = _tx_paged_bars(tx, count, fqt)

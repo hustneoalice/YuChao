@@ -39,6 +39,9 @@ def build_scheduler(orchestrator, control: ControlRequests | None = None):
                   replace_existing=True)
     sched.add_job(_retry_corepicks, "cron", day_of_week="mon-fri", hour="20-23", minute="*/10",
                   args=[orchestrator], id="cron:corepicks_retry", replace_existing=True)
+    from .collectors.monitor_push import tick as monitor_tick
+    sched.add_job(monitor_tick, "interval", seconds=30, id="interval:stock_monitor",
+                  replace_existing=True, misfire_grace_time=15)
     return sched
 
 

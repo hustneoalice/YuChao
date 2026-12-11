@@ -102,7 +102,8 @@ def _feishu_out(cfg: dict) -> FeishuOut:
                      webhook_set=bool(cfg.get("webhook_url")),
                      has_secret=bool(cfg.get("secret")),
                      push_enabled=bool(cfg.get("push_enabled")),
-                     push_times=integrations.normalize_times(cfg.get("push_times")))
+                     push_times=integrations.normalize_times(cfg.get("push_times")),
+                     push_last=str(cfg.get("push_last") or ""))
 
 
 @router.get("/me/feishu", response_model=FeishuOut, summary="飞书推送配置（webhook 不回显）")
@@ -138,3 +139,36 @@ def push_feishu_targets(user: dict = Depends(_user), conn=Depends(get_conn)):
     ok, msg = integrations.feishu_send(
         cfg["webhook_url"], cfg.get("secret") or "", payload)
     return TestOut(ok=ok, message=msg)
+
+
+@router.post("/me/monitor/push", response_model=TestOut,
+             summary="立即计算并推送个股监控（KD / DKX 金叉、MACD 背离）")
+def push_monitor(user: dict = Depends(_user), conn=Depends(get_conn)):
+    """监控列表取自 prefs.monitor（监控页保存时写入），与实时监控同一套计算；手动发送不受自动提醒去重限制。"""
+    cfg = integrations.get_feishu(user["id"])
+    if not cfg.get("webhook_url"):
+        return TestOut(ok=False, message="请先在 设置 → 飞书推送 填写机器人地址")
+    payload, hits = integrations.monitor_push_payload(conn, user["id"])
+    if payload is None:
+        return TestOut(ok=True, message="当前监控列表没有命中的信号，未发送")
+    ok, msg = integrations.feishu_send(
+        cfg["webhook_url"], cfg.get("secret") or "", payload)
+    return TestOut(ok=ok, message=f"{msg}（命中 {hits} 项）" if ok else msg)
+
+
+@router.get("/me/monitor/events", summary="当前用户最近监控推送记录")
+def monitor_events(user: dict = Depends(_user)):
+    from ...auth.store import get_conn as user_conn
+    conn = user_conn()
+    try:
+        rows = conn.execute("""SELECT symbol,kind,day,status,updated_at
+            FROM monitor_deliveries WHERE user_id=? ORDER BY updated_at DESC LIMIT 100""",
+            (user["id"],)).fetchall()
+        return {"items": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@router.get("/me/monitor/liangdian", summary="预览两点乾坤全市场命中结果，不推送")
+def preview_liangdian(user: dict = Depends(_user), conn=Depends(get_conn)):
+    return integrations.liangdian_scan(conn)

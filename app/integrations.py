@@ -231,7 +231,7 @@ def _fmt(v, pattern: str) -> str:
         return "—"
 
 
-def liangdian_message(conn, slot: str = "") -> dict | None:
+def liangdian_scan(conn) -> dict:
     """两点乾坤：趋势柱线当日上穿零轴（STICKV 负转正）+ 中线趋势橙（站上 MA45）。
 
     盘中（当日 K 线尚未落库）时，用 market_snapshot 合成当日临时日线，只对
@@ -249,7 +249,7 @@ def liangdian_message(conn, slot: str = "") -> dict | None:
         cand = [r["symbol"] for r in rows if r.get("mid_orange")
                 and (trends.get(r["symbol"]) or {}).get("trend_value") is not None
                 and (trends.get(r["symbol"]) or {}).get("trend_value") <= 0]
-        live_trends = repo.market.live_trend_summaries(conn, cand)
+        live_trends = repo.live_trend_summaries(conn, cand)
         if live_trends:
             trends = {**trends, **live_trends}
         else:                                       # 快照不可用：退回日线口径
@@ -264,11 +264,19 @@ def liangdian_message(conn, slot: str = "") -> dict | None:
         if t.get("trend_cross_ago") != 0 or (t.get("trend_value") or 0) <= 0:
             continue                           # 只认「当日刚刚上穿零轴」
         hits.append({**row, **t})
-    if not hits:
-        return None
-    hits.sort(key=lambda x: (-repo.market.SEG_RANK.get(x.get("seg") or 0, 0),
+    hits.sort(key=lambda x: (-repo.SEG_RANK.get(x.get("seg") or 0, 0),
                              -(x.get("pct_chg") or 0)))
 
+    return {"as_of": target_date, "provisional": live, "items": hits, "total": len(hits)}
+
+
+def liangdian_message(conn, slot: str = "") -> dict | None:
+    """与监控页面共用筛选结果，保留既有定时卡片内容。"""
+    result = liangdian_scan(conn)
+    hits = result["items"]
+    if not hits:
+        return None
+    target_date, live = result["as_of"], result["provisional"]
     lines: list[tuple[str, str]] = [(
         f"命中 {len(hits)} 只 · 数据截至 {target_date}"
         + ("（盘中实时口径）" if live else ""),
@@ -285,3 +293,71 @@ def liangdian_message(conn, slot: str = "") -> dict | None:
         lines.append(("…", f"另有 {len(hits) - _LD_MAX} 只未展示"))
     title = "驭潮 · 两点乾坤" + (f" · {slot}" if slot else "")
     return feishu_card(title, lines, template="orange")
+
+
+# -- 个股监控推送内容 ----------------------------------------------------------
+# 监控列表随 prefs 存（键 monitor），手动推送与定时推送共用同一份配置与卡片。
+
+def monitor_config(user_id: str) -> dict:
+    """用户监控列表：{items:[{symbol,name,kd,dkx,macd}], push:bool}（最多 60 只）。"""
+    cfg = service.get_prefs(user_id).get("monitor") or {}
+    items = []
+    for it in (cfg.get("items") or [])[:60]:
+        if not isinstance(it, dict):
+            continue
+        sym = str(it.get("symbol") or "").strip()
+        if not sym:
+            continue
+        items.append({"symbol": sym, "name": str(it.get("name") or ""),
+                      "kd": bool(it.get("kd")), "dkx": bool(it.get("dkx")), "macd": bool(it.get("macd"))})
+    return {"items": items, "push": bool(cfg.get("push"))}
+
+
+def monitor_message(result: dict, items: list[dict]) -> dict | None:
+    """监控命中 → 飞书卡片；无命中返回 None（与核心标/两点乾坤同口径：不发空消息）。"""
+    from .foundation import stock_monitor
+    hits = stock_monitor.collect_hits(result, items)
+    if not hits:
+        return None
+    as_of = str(result.get("as_of") or "")
+    lines: list[tuple[str, str]] = [(
+        f"命中 {len(hits)} 项 · 数据截至 {as_of or '—'}",
+        "KD 金叉（9/3/3）｜ DKX 金叉：当日盘中 ｜ MACD 背离",
+    )]
+    for i, h in enumerate(hits[:_LD_MAX], start=1):
+        detail = f"{h.get('kind_text') or ''} · {h.get('date') or '—'} · 行情 {h.get('quote_time') or '—'}（盘中信号可能变化）"
+        if h.get("price") is not None:
+            detail += f" ｜ 现价 {_fmt(h.get('price'), '%.2f')}"
+            if h.get("pct_chg") is not None:
+                detail += f" {_fmt(h.get('pct_chg'), '%+.2f%%')}"
+        lines.append((f"{i}. {h.get('name') or ''} {h.get('symbol') or ''}", detail))
+    if len(hits) > _LD_MAX:
+        lines.append(("…", f"另有 {len(hits) - _LD_MAX} 项未展示"))
+    title = "驭潮 · 个股监控" + (f" · {as_of}" if as_of else "")
+    return feishu_card(title, lines, template="orange")
+
+
+def monitor_push_payload(conn, user_id: str,
+                         cache: dict | None = None) -> tuple[dict | None, int]:
+    """按用户监控列表算信号并组卡。cache 复用同一任务里相同代码集合的扫描结果。"""
+    from .foundation import stock_monitor
+    from .foundation.symbol import normalize_symbol
+    items = monitor_config(user_id)["items"]
+    if not items:
+        return None, 0
+    codes: list[str] = []
+    for it in items:
+        code = normalize_symbol(it["symbol"])
+        if not re.fullmatch(r"\d{6}", code or ""):
+            m = re.search(r"\d{6}", str(it["symbol"]))
+            code = m.group(0) if m else ""
+        if code and code not in codes:
+            codes.append(code)
+    codes_t = tuple(sorted(codes))
+    cache = cache if cache is not None else {}
+    if codes_t not in cache:
+        cache[codes_t] = stock_monitor.scan(conn, list(codes_t))
+    result = cache[codes_t]
+    payload = monitor_message(result, items)
+    hits = stock_monitor.collect_hits(result, items)
+    return payload, len(hits)

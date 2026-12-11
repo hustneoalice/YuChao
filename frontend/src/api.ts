@@ -125,6 +125,11 @@ export const meApi = {
   testFeishu: () => req<TestResult>("/me/feishu/test", { method: "POST", body: {} }),
   pushFeishuTargets: () =>
     req<TestResult>("/me/feishu/targets/push", { method: "POST", body: {} }),
+  /* 立即扫描监控列表并把命中信号推到飞书（列表取 prefs.monitor） */
+  scanLiangdian: (signal?: AbortSignal) => req<LiangdianOut>("/me/monitor/liangdian", { signal }),
+  monitorEvents: () => req<{ items: { symbol: string; kind: string; day: string; status: string; updated_at: number }[] }>("/me/monitor/events"),
+  pushMonitor: () =>
+    req<TestResult>("/me/monitor/push", { method: "POST", body: {} }),
 };
 
 export interface LlmCfg {
@@ -133,7 +138,7 @@ export interface LlmCfg {
 }
 export interface FeishuCfg {
   enabled: boolean; webhook_set: boolean; has_secret: boolean;
-  push_enabled: boolean; push_times: string[];
+  push_enabled: boolean; push_times: string[]; push_last?: string;
 }
 export interface TestResult { ok: boolean; message: string }
 
@@ -330,6 +335,28 @@ export interface TradeItem {
 }
 export interface TradesOut { symbol: string; items: TradeItem[] }
 
+/* ── 个股监控（DKX 金叉 / MACD 与 K 线背离） ── */
+export interface LiangdianOut {
+  as_of: string | null; provisional: boolean; total: number;
+  items: { symbol: string; name?: string; close?: number; pct_chg?: number; trend_value?: number }[];
+}
+export interface MonitorDkx {
+  gold_ago: number | null; death_ago: number | null; above: boolean | null;
+  hit: boolean; date: string | null;
+}
+export interface MonitorDivergence {
+  type: "bottom" | "top"; date: string; ago: number;
+  price1: number; price2: number; dif1: number; dif2: number;
+}
+export interface MonitorItem {
+  symbol: string; name: string; date: string | null; price: number | null;
+  pct_chg: number | null; dkx: MonitorDkx | null;
+  kd: { k: number | null; d: number | null; hit: boolean; params: number[] } | null;
+  quote_time?: string | null;
+  divergence: MonitorDivergence | null; stale?: boolean;
+}
+export interface MonitorOut { as_of: string | null; items: MonitorItem[]; total: number }
+
 export const marketApi = {
   shareholders: (symbol: string, reportDate?: string) => {
     const p = new URLSearchParams({ symbol });
@@ -363,6 +390,9 @@ export const marketApi = {
   /* 批量快照（自选股卡片：N 只一次渲染，一次腾讯实时 HTTP；≤50 只） */
   quotes: (symbols: string[]) =>
     req<{ items: Quote[]; missing: string[] }>(`/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
+  /* 个股监控扫描：DKX 金叉 + MACD 背离（前复权日线 + 当日快照，≤60 只） */
+  monitor: (symbols: string[]) =>
+    req<MonitorOut>(`/market/monitor?symbols=${encodeURIComponent(symbols.join(","))}`),
   targets: (conds: string, limit = 10000, trend: { mode: string; recent: number; stillAbove: boolean; aboveDays: number } = { mode: "cross", recent: 5, stillAbove: true, aboveDays: 1 }, values: Record<string, number> = {}, tail = false) =>
     req<TargetScanOut>(`/market/targets?conds=${encodeURIComponent(conds)}&limit=${limit}&trend_mode=${trend.mode}&trend_recent=${trend.recent}&trend_still_above=${trend.stillAbove}&trend_above_days=${trend.aboveDays}${tail ? "&tail=1" : ""}${Object.keys(values).length ? `&values=${encodeURIComponent(JSON.stringify(values))}` : ""}`),
   /* 目标监控导出：同条件全量命中，返回 xlsx 原始 Response（前端转 blob 下载） */

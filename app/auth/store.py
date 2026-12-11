@@ -11,6 +11,16 @@ from pathlib import Path
 from ..config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS monitor_deliveries (
+    user_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    day TEXT NOT NULL,
+    status TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, symbol, kind, day)
+);
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
