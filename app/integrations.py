@@ -231,7 +231,7 @@ def _fmt(v, pattern: str) -> str:
         return "—"
 
 
-def liangdian_scan(conn) -> dict:
+def liangdian_scan(conn, *, ready_only: bool = False) -> dict:
     """两点乾坤：趋势柱线当日上穿零轴（STICKV 负转正）+ 中线趋势橙（站上 MA45）。
 
     盘中（当日 K 线尚未落库）时，用 market_snapshot 合成当日临时日线，只对
@@ -240,8 +240,16 @@ def liangdian_scan(conn) -> dict:
     """
     from .foundation.repo import market as repo
 
-    rows, meta = repo.stock_targets_universe(conn)
-    trends = repo.stock_target_trends(conn)
+    if ready_only:
+        snapshot = repo.target_scan_snapshot(conn)
+        trends = repo.target_trend_snapshot(conn)
+        if snapshot is None or trends is None:
+            return {"as_of": None, "provisional": False, "items": [], "total": 0,
+                    "status": "waiting", "message": "全市场指标数据准备中，请等待后台更新完成后再计算。"}
+        rows, meta = snapshot
+    else:
+        rows, meta = repo.stock_targets_universe(conn)
+        trends = repo.stock_target_trends(conn)
     trend_as_of = str(meta.get("trend_as_of") or meta.get("as_of") or "")
     live = bool(meta.get("provisional"))            # 快照日比日线新 = 盘中口径
     target_date = str(meta.get("as_of") or "") if live else trend_as_of

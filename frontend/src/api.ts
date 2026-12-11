@@ -337,7 +337,7 @@ export interface TradesOut { symbol: string; items: TradeItem[] }
 
 /* ── 个股监控（DKX 金叉 / MACD 与 K 线背离） ── */
 export interface LiangdianOut {
-  as_of: string | null; provisional: boolean; total: number;
+  as_of: string | null; provisional: boolean; total: number; status?: string; message?: string;
   items: { symbol: string; name?: string; close?: number; pct_chg?: number; trend_value?: number }[];
 }
 export interface MonitorDkx {

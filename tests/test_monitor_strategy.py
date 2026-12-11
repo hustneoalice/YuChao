@@ -39,7 +39,17 @@ def test_channel_save_keeps_existing_strategy_and_preview_is_read_only(tmp_path,
     assert out.status_code == 200
     assert out.json()['push_times'] == ["09:45", "14:30"]
     assert out.json()['push_enabled'] and out.json()['enabled']
-    monkeypatch.setattr(integrations, "liangdian_scan", lambda conn: {"items": [], "total": 0, "as_of": "2026-12-11", "provisional": False})
+    monkeypatch.setattr(integrations, "liangdian_scan", lambda conn, **kwargs: {"items": [], "total": 0, "as_of": "2026-12-11", "provisional": False})
     monkeypatch.setattr(integrations, "feishu_send", lambda *args: (_ for _ in ()).throw(AssertionError("preview must never send")))
     assert client.get("/api/v1/me/monitor/liangdian").status_code == 401
     assert client.get("/api/v1/me/monitor/liangdian", headers=headers).json()['total'] == 0
+
+
+def test_preview_waits_for_ready_snapshots_without_full_recompute(monkeypatch):
+    monkeypatch.setattr(market, "target_scan_snapshot", lambda conn: None)
+    monkeypatch.setattr(market, "target_trend_snapshot", lambda conn: None)
+    monkeypatch.setattr(market, "stock_targets_universe", lambda conn: (_ for _ in ()).throw(AssertionError("preview must not launch a full-market cold computation")))
+    out = integrations.liangdian_scan(None, ready_only=True)
+    assert out['status'] == 'waiting'
+    assert out['items'] == []
+    assert out['message']

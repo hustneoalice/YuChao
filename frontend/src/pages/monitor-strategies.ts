@@ -13,6 +13,11 @@ function renderResults(): void {
   const node = document.getElementById('ms-results');
   if (!node || !result) return;
   const status = document.getElementById('ms-scan-status');
+  if (result.status === 'waiting') {
+    if (status) status.textContent = '数据准备中';
+    node.innerHTML = `<div class="empty"><b>全市场指标尚未就绪</b><span>${esc(result.message || '请稍后重试。')}</span></div>`;
+    return;
+  }
   if (status) status.textContent = `命中 ${result.total} 只 · 数据截至 ${result.as_of || '—'}${result.provisional ? ' · 盘中暂态' : ' · 日线结果'}`;
   node.innerHTML = result.items.length ? `<table><thead><tr><th>代码</th><th>名称</th><th class="n">价格</th><th class="n">涨跌幅</th><th class="n">趋势柱线</th><th></th></tr></thead><tbody>${result.items.map(r => `<tr>
     <td class="mono">${esc(r.symbol)}</td><td><button class="lnk" data-ms-open="${esc(r.symbol)}">${esc(r.name || r.symbol)}</button></td>

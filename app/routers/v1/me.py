@@ -171,4 +171,4 @@ def monitor_events(user: dict = Depends(_user)):
 
 @router.get("/me/monitor/liangdian", summary="预览两点乾坤全市场命中结果，不推送")
 def preview_liangdian(user: dict = Depends(_user), conn=Depends(get_conn)):
-    return integrations.liangdian_scan(conn)
+    return integrations.liangdian_scan(conn, ready_only=True)
