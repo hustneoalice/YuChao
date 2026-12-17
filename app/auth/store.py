@@ -11,6 +11,27 @@ from pathlib import Path
 from ..config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS resonance_config (
+    user_id TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+    config_json TEXT NOT NULL, updated REAL NOT NULL,
+    PRIMARY KEY(user_id,kind,id)
+);
+CREATE TABLE IF NOT EXISTS resonance_close (
+    user_id TEXT NOT NULL, strategy TEXT NOT NULL, result_json TEXT NOT NULL,
+    PRIMARY KEY(user_id,strategy)
+);
+CREATE TABLE IF NOT EXISTS resonance_state (
+    user_id TEXT NOT NULL, strategy TEXT NOT NULL, symbol TEXT NOT NULL,
+    state TEXT NOT NULL, PRIMARY KEY(user_id,strategy,symbol)
+);
+CREATE TABLE IF NOT EXISTS resonance_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, strategy TEXT NOT NULL,
+    name TEXT NOT NULL, symbol TEXT NOT NULL, stock TEXT NOT NULL, phase TEXT NOT NULL,
+    signal TEXT NOT NULL, detail TEXT NOT NULL, quote_time TEXT NOT NULL, status TEXT NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS resonance_pending ON resonance_events(status,quote_time) WHERE status IN ('pending','failed','sending');
+CREATE INDEX IF NOT EXISTS resonance_recent ON resonance_events(user_id,id DESC);
 CREATE TABLE IF NOT EXISTS monitor_tasks (
     user_id TEXT NOT NULL,
     id TEXT NOT NULL,

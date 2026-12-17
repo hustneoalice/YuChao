@@ -29,20 +29,20 @@ def _load(conn, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, st
     """按代码取最近 _BARS 根前复权日线与名称；实时行情另行合成。"""
     ph = ",".join("?" for _ in symbols)
     bars: dict[str, list[dict]] = {s: [] for s in symbols}
-    for sym, dt, close, high, low in _rows(
+    for sym, dt, close, high, low, op in _rows(
         conn,
         f"""WITH t AS (
-              SELECT symbol, date, close, high, low
+              SELECT symbol, date, close, high, low, open
               FROM v_daily_ohlcv_qfq
               WHERE symbol IN ({ph}) AND close IS NOT NULL AND close > 0
             ), r AS (
               SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) rn FROM t
             )
-            SELECT symbol, date, close, high, low FROM r
+            SELECT symbol, date, close, high, low, open FROM r
             WHERE rn <= {_BARS} ORDER BY symbol, date""",
         symbols,
     ):
-        bars[sym].append({"date": str(dt), "close": float(close),
+        bars[sym].append({"date": str(dt), "open": op, "close": float(close),
                           "high": float(high or close), "low": float(low or close)})
 
     names: dict[str, str] = {}
@@ -206,18 +206,24 @@ def scan(conn, symbols: list[str], quotes: dict | None = None, now=None, history
             "items": items, "total": len(items)}
 
 
-def kd_state(seq: list[dict]) -> dict:
+def kd_series(seq: list[dict]) -> list[tuple[float, float]]:
     """与前端 kdjSeries 同口径：9根RSV、K/D从50起、3/3平滑。"""
     k = d = 50.0
-    hit = False
+    points = []
     for i in range(8, len(seq)):
         window = seq[i - 8:i + 1]
         hi, lo = max(b["high"] for b in window), min(b["low"] for b in window)
         rsv = 50.0 if hi == lo else (seq[i]["close"] - lo) / (hi - lo) * 100
-        prev_k, prev_d = k, d
         k = 2 / 3 * k + rsv / 3
         d = 2 / 3 * d + k / 3
-        hit = i > 8 and prev_k <= prev_d and k > d
+        points.append((k, d))
+    return points
+
+
+def kd_state(seq: list[dict]) -> dict:
+    points = kd_series(seq)
+    k, d = points[-1] if points else (None, None)
+    hit = len(points) > 1 and points[-2][0] <= points[-2][1] and k > d
     return {"k": k if len(seq) >= 9 else None, "d": d if len(seq) >= 9 else None,
             "hit": hit, "params": [9, 3, 3]}
 
@@ -225,7 +231,7 @@ def kd_state(seq: list[dict]) -> dict:
 def fetch_live_quotes(codes: list[str]) -> dict:
     from ..updater.collectors.sources import fetch_qt_snapshot
     rows = fetch_qt_snapshot(codes, with_date=True, with_time=True)
-    return {s.split(".")[0]: {"name": r[0], "price": r[1], "high": r[5], "low": r[6],
+    return {s.split(".")[0]: {"name": r[0], "price": r[1], "open": r[4], "high": r[5], "low": r[6],
                              "pre_close": r[7], "pct_chg": r[3], "date": r[-2], "time": r[-1]}
             for s, r in rows.items()}
 
@@ -247,7 +253,8 @@ def live_bars(seq: list[dict], quote: dict | None, now) -> tuple[list[dict], boo
         if min(quote["price"], quote["high"], quote["low"], quote["pre_close"]) <= 0:
             return seq, False
         factor = history[-1]["close"] / quote["pre_close"]
-        bar = {"date": quote["date"], "close": quote["price"] * factor,
+        bar = {"date": quote["date"], "open": (quote.get("open") or 0) * factor,
+               "close": quote["price"] * factor,
                "high": quote["high"] * factor, "low": quote["low"] * factor}
         return history + [bar], True
     except (ValueError, TypeError, KeyError):
@@ -264,7 +271,7 @@ def remote_history(symbol: str, end: str) -> list[dict]:
     """本地缺行情时仅取监控标的近期前复权日线；按代码/上一交易日缓存。"""
     from ..updater.collectors.sources import fetch_kline_tx
     rows = fetch_kline_tx(symbol, count=_BARS, fqt="qfq", end=end)
-    bars = [{"date": str(r["t"])[:10], "close": float(r["c"]),
+    bars = [{"date": str(r["t"])[:10], "open": float(r.get("o") or 0), "close": float(r["c"]),
              "high": float(r["h"]), "low": float(r["l"])} for r in rows]
     bars = sorted((b for b in bars if b["date"] <= end), key=lambda b: b["date"])
     if not bars or bars[-1]["date"] != end:

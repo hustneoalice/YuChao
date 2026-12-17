@@ -25,13 +25,15 @@ export interface TrainHost {
 }
 
 interface Trade { id: string; date: string; price: number; qty: number; note: string; side?: "buy" | "sell" }
-/** step：加减仓刻度（%），建仓价为基准，默认 5；capital：初始资金；posPct：单次买入仓位（%） */
-interface Session { start: string; cut: string; trades: Trade[]; step?: number; capital?: number; posPct?: number }
+/** step：加减仓刻度（%），建仓价为基准，默认 5；capital：初始资金；posPct：首次建仓比例（%）；backPct：回建仓价接回比例（占首仓金额，%） */
+interface Session { start: string; cut: string; trades: Trade[]; step?: number; capital?: number; posPct?: number; backPct?: number }
 /** 训练存档：一次训练结束后的快照（结束训练时用户确认才存），供翻记录 / 复盘 / 删改 */
 export interface TrainArchive {
   id: string; symbol: string; name: string;
   start: string; end: string;
   trades: Trade[]; step: number; capital: number; posPct: number;
+  /** 回建仓价接回比例（占首仓金额，%），旧存档没有则按默认 50 */
+  backPct?: number;
   /** 结束时的账户盈亏（%） */
   pnl: number;
   /** 用户可改的名称/备注 */
@@ -44,9 +46,9 @@ const KEY = "yc_train";
 const PLAY_MS = 900;
 const STEP_DEFAULT = 5;
 const CAP_DEFAULT = 1_000_000;
-const POS_DEFAULT = 5;
-/** 账户涨幅达到该比例时提示「卖出一半」 */
-const SELL_HINT = 5;
+const POS_DEFAULT = 10;
+/** 跌回建仓价时的接回比例（占首次建仓金额，%），可在「资金 / 仓位」里改 */
+const BACK_DEFAULT = 50;
 /** 持仓浮盈达到该比例时提示「一键清仓」 */
 const CLOSE_HINT = 10;
 const PERIOD_LABEL: Record<string, string> = { d: "日K", w: "周K", m: "月K", q: "季K" };
@@ -137,6 +139,11 @@ function capitalOf(s: Session | null): number {
 
 function posPctOf(s: Session | null): number {
   const p = s && s.posPct && s.posPct > 0 ? s.posPct : POS_DEFAULT;
+  return Math.min(100, p);
+}
+
+function backPctOf(s: Session | null): number {
+  const p = s && s.backPct && s.backPct > 0 ? s.backPct : BACK_DEFAULT;
   return Math.min(100, p);
 }
 
@@ -231,8 +238,10 @@ function syncQtyAmt(): void {
   if (!sess) return;
   const cap = Number(el<HTMLInputElement>("kt-cap")?.value);
   const pos = Number(el<HTMLInputElement>("kt-pos-pct")?.value);
+  const add = Number(el<HTMLInputElement>("kt-back-pct")?.value);
   if (cap > 0) sess.capital = cap;
   if (pos > 0) sess.posPct = Math.min(100, pos);
+  if (add > 0) sess.backPct = Math.min(100, add);
 }
 
 /* ── 对外接口（market.ts 用） ── */
@@ -267,6 +276,14 @@ export function trainOnSymbol(sym: string | null): void {
     if (capEl) capEl.value = String(capitalOf(sess));
     const posEl = el<HTMLInputElement>("kt-pos-pct");
     if (posEl) posEl.value = String(posPctOf(sess));
+    const addEl = el<HTMLInputElement>("kt-back-pct");
+    if (addEl) addEl.value = String(backPctOf(sess));
+  } else {
+    /* 无会话：资金/仓位回到默认值，首次建仓按 10% 起 */
+    const posEl = el<HTMLInputElement>("kt-pos-pct");
+    if (posEl) posEl.value = String(POS_DEFAULT);
+    const addEl = el<HTMLInputElement>("kt-back-pct");
+    if (addEl) addEl.value = String(BACK_DEFAULT);
   }
   active = panelOpen && !!sess;
   if (active) host?.forceDaily();
@@ -274,10 +291,63 @@ export function trainOnSymbol(sym: string | null): void {
 }
 
 /* ── 浮层 ── */
+/** 买入 / 卖出弹框是否打开 */
+function isTradeOpen(): boolean {
+  const box = document.getElementById("kt-trade");
+  return !!box && !box.hasAttribute("hidden");
+}
+
+/** 打开买入 / 卖出弹框：kind 决定显示哪块表单（输入框与面板共用，id 不变） */
+function openTrade(kind: "buy" | "sell"): void {
+  const box = document.getElementById("kt-trade");
+  if (!box) return;
+  box.removeAttribute("hidden");
+  const buyPane = document.getElementById("kt-trade-buy");
+  const sellPane = document.getElementById("kt-trade-sell");
+  if (buyPane) buyPane.hidden = kind !== "buy";
+  if (sellPane) sellPane.hidden = kind !== "sell";
+  const title = document.getElementById("kt-trade-t");
+  if (title) title.textContent = kind === "buy" ? "买入" : "卖出";
+  const sub = document.getElementById("kt-trade-d");
+  if (sub) {
+    const bars = (host?.bars() ?? []).filter((b) => !sess || b.date <= sess.cut);
+    sub.textContent = sess ? `${sess.cut} · 现价 ${px(bars[bars.length - 1]?.close)}` : "";
+  }
+  sync();
+  window.setTimeout(() => {
+    const input = document.getElementById(kind === "buy" ? "kt-amt" : "kt-sellqty") as HTMLInputElement | null;
+    input?.focus();
+  }, 30);
+}
+
+function closeTrade(): void {
+  document.getElementById("kt-trade")?.setAttribute("hidden", "");
+}
+
+/** 下单成功（成交记录增加）才收起弹框；校验失败留在框里看提示 */
+function after(fn: () => void): () => void {
+  return () => {
+    const n = sess?.trades.length ?? 0;
+    fn();
+    if ((sess?.trades.length ?? 0) > n) closeTrade();
+  };
+}
+
 export function initTrain(h: TrainHost): void {
   if (host) return;
   host = h;
   el("kl-train")?.addEventListener("click", () => (panelOpen ? closePanel() : openPanel()));
+  /* 训练入口改为工具条按钮 + 点 K 线选起点：面板打开且未开始时，点哪根就把开始日期设为哪根 */
+  document.addEventListener("yc:kl-date", (e) => {
+    if (!panelOpen || active) return;
+    const d = (e as CustomEvent<{ date?: string; symbol?: string | null }>).detail;
+    if (!d?.date) return;
+    if (d.symbol && host?.symbol() && d.symbol !== host.symbol()) return;
+    const input = el<HTMLInputElement>("kt-start");
+    if (!input) return;
+    input.value = d.date;
+    host?.toast(`训练起点：${d.date}（确认后点「开始」）`);
+  });
   el("kt-x")?.addEventListener("click", closePanel);
   el("kt-fold")?.addEventListener("click", () => {
     folded = !folded;
@@ -285,20 +355,30 @@ export function initTrain(h: TrainHost): void {
     applyFold();
     host?.relayout();
   });
-  el("kt-begin")?.addEventListener("click", () => begin(el<HTMLInputElement>("kt-start")?.value || ""));
-  el("kt-here")?.addEventListener("click", () => begin(host?.visibleEnd() || lastDate()));
+  el("kt-begin")?.addEventListener("click", () =>
+    begin(el<HTMLInputElement>("kt-start")?.value || host?.visibleEnd() || lastDate()));
   el("kt-next")?.addEventListener("click", () => step(1, false));
   el("kt-prev")?.addEventListener("click", () => step(-1, false));
   el("kt-play")?.addEventListener("click", togglePlay);
   el("kt-reset")?.addEventListener("click", resetSession);
-  el("kt-buy")?.addEventListener("click", buy);
-  el("kt-sell")?.addEventListener("click", sellHalf);
-  el("kt-sellin")?.addEventListener("click", sellInput);
-  el("kt-close")?.addEventListener("click", closeAll);
+  el("kt-buy")?.addEventListener("click", after(buy));
+  el("kt-sell")?.addEventListener("click", after(sellHalf));
+  el("kt-sellin")?.addEventListener("click", after(sellInput));
+  el("kt-close")?.addEventListener("click", after(closeAll));
+  el("kt-open-buy")?.addEventListener("click", () => openTrade("buy"));
+  el("kt-open-sell")?.addEventListener("click", () => openTrade("sell"));
+  el("kt-trade-x")?.addEventListener("click", closeTrade);
+  el("kt-trade")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeTrade();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isTradeOpen()) closeTrade();
+  });
   el("kt-end")?.addEventListener("click", endTraining);
   el("kt-arch")?.addEventListener("click", openArchive);
   el("kt-warn")?.addEventListener("click", sellHalf);
   el("kt-warn2")?.addEventListener("click", closeAll);
+  el("kt-warn3")?.addEventListener("click", addOnPullback);
   el("kt-step")?.addEventListener("change", (e) => {
     if (!sess) return;
     const v = Number((e.target as HTMLSelectElement).value);
@@ -308,7 +388,7 @@ export function initTrain(h: TrainHost): void {
     host?.rerender();
   });
   // 初始资金 / 仓位改了：重算可买股数与账户盈亏
-  for (const id of ["kt-cap", "kt-pos-pct"]) {
+  for (const id of ["kt-cap", "kt-pos-pct", "kt-back-pct"]) {
     el(id)?.addEventListener("change", () => {
       if (!sess) return;
       readFunds();
@@ -335,8 +415,7 @@ export function initTrain(h: TrainHost): void {
     } else if (kind === "build") {
       amt = Math.min((capitalOf(sess) * posPctOf(sess)) / 100, cashOf(sess));
     } else if (kind === "back") {
-      const ls = lastSell(sess);
-      amt = ls ? Math.min(ls.price * ls.qty, cashOf(sess)) : 0;
+      amt = backAmtOf(sess);
     } else {
       amt = Number(kind) || 0;
     }
@@ -469,6 +548,7 @@ function openPanel(): void {
 
 function closePanel(): void {
   stopPlay();
+  closeTrade();
   panelOpen = false;
   active = false;
   const root = el("kl-train-panel");
@@ -500,6 +580,7 @@ function begin(date: string): void {
     step: sess?.step ?? STEP_DEFAULT,
     capital: Number(el<HTMLInputElement>("kt-cap")?.value) || CAP_DEFAULT,
     posPct: Number(el<HTMLInputElement>("kt-pos-pct")?.value) || POS_DEFAULT,
+    backPct: Number(el<HTMLInputElement>("kt-back-pct")?.value) || BACK_DEFAULT,
   };
   curSym = sym;
   active = true;
@@ -515,11 +596,16 @@ export function trainStartAt(date: string): void {
   const h = host;
   if (!h?.symbol()) { h?.toast("先打开一个标的再训练"); return; }
   if (!panelOpen) openPanel();
-  if (active && sess && sess.trades.length &&
-    !window.confirm(`从 ${date} 重新开始训练？当前进度与 ${sess.trades.length} 条交易记录会清空`)) return;
-  const dateEl = el<HTMLInputElement>("kt-start");
-  if (dateEl) dateEl.value = date;
-  begin(date);
+  const go = (): void => {
+    const dateEl = el<HTMLInputElement>("kt-start");
+    if (dateEl) dateEl.value = date;
+    begin(date);
+  };
+  if (active && sess && sess.trades.length) {
+    ask(`从 ${date} 重新开始？当前进度与 ${sess.trades.length} 条交易记录会清空`, "重新开始", go);
+    return;
+  }
+  go();
 }
 
 function step(dir: number, quiet: boolean): void {  const h = host;
@@ -562,8 +648,7 @@ function stopPlay(): void {
 
 function resetSession(): void {
   if (!sess) return;
-  if (!window.confirm("重置训练：清空进度与全部买入记录？")) return;
-  dropSession();
+  ask("重置训练：清空进度与全部买入记录？", "重置", dropSession);
 }
 
 /** 清掉当前会话（不弹确认），回到「选起点」 */
@@ -579,42 +664,48 @@ function dropSession(): void {
   host?.rerender();
 }
 
-/* ── 结束训练：先问「是否存档」，存档后才能复盘 ── */
-let endMask: HTMLElement | null = null;
-
-function closeEndDlg(): void {
-  endMask?.remove();
-  endMask = null;
-}
-
-function endTraining(): void {
-  if (!sess) return;
-  stopPlay();
-  if (!sess.trades.length) {
-    if (window.confirm("本次训练还没有交易记录，结束并清空？")) dropSession();
-    return;
-  }
-  closeEndDlg();
+/* ── 应用内确认框：原生 confirm/prompt 在 PWA / 部分浏览器会被拦截，
+      点了像没反应，统一换成面板内的轻量弹层 ── */
+function ask(msg: string, ok: string, onOk: () => void): void {
   const mask = document.createElement("div");
   mask.className = "kt-mask";
   mask.innerHTML =
-    `<div class="kt-box"><b class="kt-box-t">结束训练</b>` +
-    `<p>${esc(host?.name() || curSym)} ${sess.start} ~ ${sess.cut}，共 <b>${sess.trades.length}</b> 笔操作。</p>` +
-    `<p class="kt-box-sub">存档后可随时翻看每笔买卖并复盘；不存档则本次进度清空。</p>` +
-    `<div class="kt-box-btns">` +
-    `<button class="cbtn on" data-a="save">存档并结束</button>` +
-    `<button class="cbtn" data-a="drop">不存档</button>` +
-    `<button class="cbtn" data-a="cancel">继续训练</button>` +
-    `</div></div>`;
+    `<div class="kt-box"><b class="kt-box-t">${esc(msg)}</b>` +
+    `<div class="kt-box-btns"><button class="cbtn on" data-a="ok">${esc(ok)}</button>` +
+    `<button class="cbtn" data-a="cancel">取消</button></div></div>`;
   mask.addEventListener("click", (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-a]")?.dataset.a;
-    if (!act) { if (e.target === mask) closeEndDlg(); return; }
-    closeEndDlg();
-    if (act === "save") saveArchive();
-    else if (act === "drop" && window.confirm("不存档，直接结束并清空本次训练？")) dropSession();
+    if (!act) { if (e.target === mask) mask.remove(); return; }
+    mask.remove();
+    if (act === "ok") onOk();
   });
   document.body.appendChild(mask);
-  endMask = mask;
+}
+
+function askInput(msg: string, value: string, onOk: (v: string) => void): void {
+  const mask = document.createElement("div");
+  mask.className = "kt-mask";
+  mask.innerHTML =
+    `<div class="kt-box"><b class="kt-box-t">${esc(msg)}</b>` +
+    `<input class="kt-input" id="kt-ask-input" value="${esc(value)}">` +
+    `<div class="kt-box-btns"><button class="cbtn on" data-a="ok">确定</button>` +
+    `<button class="cbtn" data-a="cancel">取消</button></div></div>`;
+  const inp = mask.querySelector<HTMLInputElement>("#kt-ask-input");
+  mask.addEventListener("click", (e) => {
+    const act = (e.target as HTMLElement).closest<HTMLElement>("[data-a]")?.dataset.a;
+    if (!act) { if (e.target === mask) mask.remove(); return; }
+    mask.remove();
+    if (act === "ok") onOk(inp?.value ?? "");
+  });
+  document.body.appendChild(mask);
+  inp?.focus();
+}
+
+/** 结束训练：一键清空回到选起点（不弹三选一；要留记录就先点「存档」） */
+function endTraining(): void {
+  if (!sess) return;
+  stopPlay();
+  ask("结束训练：清空本次进度回到选起点（已存的快照不受影响）", "结束", dropSession);
 }
 
 /** 结束时的账户盈亏（%）：现金 + 持仓按结束那根收盘价 */
@@ -637,13 +728,16 @@ function saveArchive(): void {
     step: sess.step ?? STEP_DEFAULT,
     capital: capitalOf(sess),
     posPct: posPctOf(sess),
+    backPct: backPctOf(sess),
     pnl: accountPct(sess),
     savedAt: Date.now(),
   };
-  writeArch([a, ...readArch()]);
-  dropSession();
-  host?.toast(`已存档 ${a.start} ~ ${a.end} · ${a.trades.length} 笔，可在「存档」里复盘`);
-  openArchive();
+  const list = readArch();
+  // 同一段训练反复存 → 覆盖旧快照，不产生一堆重复记录
+  const keep = list.filter((x) => !(x.symbol === a.symbol && x.start === a.start));
+  writeArch([a, ...keep]);
+  // 快照只是「存一下当前进度」，训练继续；要结束请点「结束」
+  host?.toast(`已存快照 ${a.start} ~ ${a.end} · ${a.trades.length} 笔，训练可继续`);
 }
 
 /* ── 存档面板：翻记录 / 复盘 / 改名 / 删除 ── */
@@ -684,32 +778,42 @@ function openArchive(): void {
   mask.className = "kt-mask";
   mask.innerHTML =
     `<div class="kt-box kt-box-arch">` +
-    `<div class="kt-box-h"><b>训练存档</b><button class="kt-x" data-a="close" title="关闭">✕</button></div>` +
+    `<div class="kt-box-h"><b>训练存档</b>` +
+    (sess ? `<button class="kt-archbtn" data-a="snap" title="把当前进度存成快照（训练可继续）">存当前</button>` : "") +
+    `<button class="kt-x" data-a="close" title="关闭">✕</button></div>` +
     `<div class="kt-arch-list">${list.length ? list.map(archHtml).join("") :
-      `<div class="kt-empty">还没有存档：结束训练时选「存档并结束」，之后就能在这里复盘</div>`}</div>` +
+      `<div class="kt-empty">还没有快照：训练中点「存档 → 存当前」，之后就能在这里复盘</div>`}</div>` +
     `</div>`;
   mask.addEventListener("click", (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>("[data-a]")?.dataset.a;
     if (!act) { if (e.target === mask) closeArchive(); return; }
     if (act === "close") { closeArchive(); return; }
+    if (act === "snap") { saveArchive(); closeArchive(); openArchive(); return; }
     const id = (e.target as HTMLElement).closest<HTMLElement>(".kt-arch")?.dataset.id;
     const a = readArch().find((x) => x.id === id);
     if (!a) return;
     if (act === "del") {
-      if (!window.confirm(`删除存档「${a.note || a.name} ${a.start} ~ ${a.end}」？`)) return;
-      writeArch(readArch().filter((x) => x.id !== a.id));
-      openArchive();
+      ask(`删除存档「${a.note || a.name} ${a.start} ~ ${a.end}」？`, "删除", () => {
+        writeArch(readArch().filter((x) => x.id !== a.id));
+        openArchive();
+      });
     } else if (act === "edit") {
-      const note = window.prompt("修改名称 / 备注（留空则恢复原名）", a.note || a.name);
-      if (note == null) return;
-      a.note = note.trim() || undefined;
-      writeArch(readArch().map((x) => (x.id === a.id ? a : x)));
-      openArchive();
+      askInput("修改名称 / 备注（留空则恢复原名）", a.note || a.name, (note) => {
+        a.note = note.trim() || undefined;
+        writeArch(readArch().map((x) => (x.id === a.id ? a : x)));
+        openArchive();
+      });
     } else if (act === "replay") {
       const cur = readStore()[a.symbol];
-      if (cur?.trades?.length && !window.confirm("该标的还有未结束的训练进度，复盘会覆盖它，继续？")) return;
-      closeArchive();
-      document.dispatchEvent(new CustomEvent("yc:replay-archive", { detail: { archive: a } }));
+      const go = (): void => {
+        closeArchive();
+        document.dispatchEvent(new CustomEvent("yc:replay-archive", { detail: { archive: a } }));
+      };
+      if (cur?.trades?.length) {
+        ask("该标的还有未结束的训练进度，复盘会覆盖它，继续？", "继续", go);
+        return;
+      }
+      go();
     }
   });
   document.body.appendChild(mask);
@@ -728,6 +832,7 @@ export function trainReplay(a: TrainArchive): void {
     step: a.step || STEP_DEFAULT,
     capital: a.capital || CAP_DEFAULT,
     posPct: a.posPct || POS_DEFAULT,
+    backPct: a.backPct || BACK_DEFAULT,
   };
   active = true;
   panelOpen = true;
@@ -738,6 +843,8 @@ export function trainReplay(a: TrainArchive): void {
   if (capEl) capEl.value = String(capitalOf(sess));
   const posEl = el<HTMLInputElement>("kt-pos-pct");
   if (posEl) posEl.value = String(posPctOf(sess));
+  const addEl = el<HTMLInputElement>("kt-back-pct");
+  if (addEl) addEl.value = String(backPctOf(sess));
   const dateEl = el<HTMLInputElement>("kt-start");
   if (dateEl) dateEl.value = a.start;
   writeSession(a.symbol, sess);
@@ -850,6 +957,23 @@ function reboundNow(cut: string): { pct: number; low: number; high: number } {
   return { pct: (high / low - 1) * 100, low, high };
 }
 
+/** 训练逻辑起点：训练起点以来出现 ≥10% 反弹（最低 → 最高，日内口径）时，
+    下跌逻辑被否，起点改为该反弹高点（还在创新高就跟着抬）。
+    未建仓也照样改写——这就是面板「阶段」行与跌幅阶梯的新基准。 */
+function logicAnchor(cut: string): { price: number; date: string } | null {
+  const h = host;
+  if (!h || !sess) return null;
+  let low = Infinity, high = 0, highDate = "";
+  let anchor: { price: number; date: string } | null = null;
+  for (const b of h.bars()) {
+    if (b.date < sess.start || b.date > cut) continue;
+    if (b.low < low) { low = b.low; high = b.high; highDate = b.date; }
+    else if (b.high > high) { high = b.high; highDate = b.date; }
+    if (low > 0 && (high / low - 1) * 100 >= 10) anchor = { price: high, date: highDate };
+  }
+  return anchor;
+}
+
 function sync(): void {
   const setup = el("kt-setup");
   const run = el("kt-run");
@@ -876,11 +1000,15 @@ function sync(): void {
   /* 进度条：已推进到第几根 */
   const fill = el("kt-fill");
   if (fill) fill.style.width = list.length ? `${(((idx + 1) / list.length) * 100).toFixed(2)}%` : "0%";
-  /* 涨跌幅：累计（训练起点 → 当前最低）始终显示；逻辑被否认（重算 / 转跌 / 转涨）
-     后追加「阶段」行，跌幅从改写后的新起点重新计算，并给出提示。 */
-  const seg = [...trainMarks()].reverse()
-    .find((m) => (m.kind === "reset" || m.kind === "flipDown" || m.kind === "flipUp") && m.price != null);
+  /* 涨跌幅：累计（训练起点 → 当前最低）始终显示；出现 ≥10% 反弹（或成交触发的重算）
+     后追加「阶段」行，跌幅从改写后的新起点重新计算——未建仓也按反弹高点改写。 */
   const cut = sess.cut;
+  const markSeg = [...trainMarks()].reverse()
+    .find((m) => (m.kind === "reset" || m.kind === "flipDown" || m.kind === "flipUp") && m.price != null);
+  const rbAnchor = logicAnchor(cut);
+  const seg = rbAnchor && (!markSeg || rbAnchor.date >= markSeg.date)
+    ? { date: rbAnchor.date, price: rbAnchor.price }
+    : markSeg;
   const highFrom = (from: string): number => {
     let hi = 0;
     for (const b of list) {
@@ -914,10 +1042,16 @@ function sync(): void {
     } else {
       dd.innerHTML = row("累计", cumHigh, cumGap) +
         (seg ? row("阶段", segHigh, segGap) +
-          `<div class="kt-dd-note">逻辑已改写 · 自 ${seg.date.slice(5)} 重新计算</div>` : "") +
+          `<div class="kt-dd-note${rbAnchor ? " neg" : ""}">${
+            rbAnchor
+              ? `反弹 ${reboundNow(cut).pct.toFixed(1)}% ≥10% · 逻辑被否，起点改为 ${seg.date.slice(5)} 的 ${px(seg.price ?? 0)}`
+              : `逻辑已改写 · 自 ${seg.date.slice(5)} 重新计算`
+          }</div>` : "") +
         rbRow;
     }
   }
+  /* 涨过一波后跌回建仓价：提示按「加仓%」补一笔（与跌幅阶梯二选一，避免两个金额打架） */
+  const pull = pullbackSignal(list, cut, bar);
   /* 跌幅阶梯提示：≥20% 建仓10%；20-30 每跌5%加5%；30-35 每跌5%加10%；
      35-40 每跌1%加1%；≥40 单次直接加30%（金额按初始资金折算，受可用现金约束） */
   const hint = el("kt-addhint");
@@ -935,7 +1069,7 @@ function sync(): void {
     else if (drop >= 20) { pct = 5; title = "跌幅 20%–25% · 每跌5%加5%"; act = "本次加"; }
     /* 空仓时先按「20% 以上建仓 10%」起步，再按当前档位加仓 */
     if (title && qtyHeld <= 0 && drop >= 20) { act = "建仓"; pct = Math.max(pct, 10); }
-    if (!title) {
+    if (!title || pull) {
       hint.hidden = true;
       hint.innerHTML = "";
     } else {
@@ -969,18 +1103,20 @@ function sync(): void {
   const pnl = close != null && qtySum ? (close - avg) * qtySum : 0;
   const pct = close != null && avg ? (close / avg - 1) * 100 : 0;
   const cls = pnl > 0 ? "up" : pnl < 0 ? "down" : "";
-  /* 建仓阶梯价：以建仓价（首笔买入）为基准，按刻度自动算出跌一格加仓价 / 涨一格减仓价 */
+  /* 建仓阶梯价：以最新一次建仓价为基准，按刻度算出跌一格加仓价 / 涨一格减仓价 */
   const lad = el("kt-lad");
   if (lad) {
     const stepPct = sess.step && sess.step > 0 ? sess.step : STEP_DEFAULT;
-    const anchorP = firstTrade()?.price ?? null;
+    const pts = buildPoints();
+    const bp = pts[pts.length - 1];
+    const anchorP = bp?.price ?? null;
     const baseP = anchorP ?? (close ?? 0);
     if (!(baseP > 0)) {
       lad.innerHTML = "";
     } else {
       const addP = roundP(baseP * (1 - stepPct / 100));
       const cutP = roundP(baseP * (1 + stepPct / 100));
-      const wantAmt = Math.min((capitalOf(sess) * posPctOf(sess)) / 100, cashOf(sess));
+      const wantAmt = backAmtOf(sess);
       const dist = (p: number): string => {
         const c = close ?? 0;
         if (!(c > 0)) return "";
@@ -992,7 +1128,7 @@ function sync(): void {
         `<span>${label}</span><b>${px(p)}</b><i>${dist(p)}</i><em>${act}</em></button>`;
       lad.innerHTML =
         row("up", `+${stepPct}% 减仓`, cutP, qtySum > 0 ? `减 ${fmt(Math.floor(qtySum / 2), 0)} 股` : "无持仓") +
-        row("base", anchorP ? "建仓价" : "参考价", baseP, qtySum > 0 ? `成本 ${px(avg)}` : "未建仓") +
+        row("base", bp ? `第${bp.round}次建仓价` : "参考价", baseP, qtySum > 0 ? `成本 ${px(avg)}` : "未建仓") +
         row("down", `−${stepPct}% 加仓`, addP, `加 ${fmt(wantAmt, 0)} 元`);
     }
   }
@@ -1052,10 +1188,10 @@ function sync(): void {
   }
   /* 买入区：接回上次卖出金额 / 按仓位建仓 / 现金全上 */
   const buildAmt = Math.min((cap * posPctOf(sess)) / 100, cash);
-  const backAmt = ls ? Math.round(ls.price * ls.qty) : 0;
+  const backAmt = ls ? Math.round(backAmtOf(sess)) : 0;
   const buyHint = el("kt-buyhint");
   if (buyHint) {
-    buyHint.textContent = ls ? `上次卖出 ${fmt(ls.qty, 0)} 股 · ${fmt(backAmt, 0)} 元` : "";
+    buyHint.textContent = ls ? `上次卖出 ${fmt(ls.qty, 0)} 股 · 接回按首仓 ${fmt(buildAmtOf(), 0)} 元的 ${backPctOf(sess)}%` : "";
   }
   const amtChips = el("kt-amt-chips");
   if (amtChips) {
@@ -1064,12 +1200,13 @@ function sync(): void {
       `<button type="button" data-amt="build">建仓 ${posPctOf(sess)}% · ${fmt(buildAmt, 0)}</button>` +
       `<button type="button" data-amt="max">现金 ${fmt(cash, 0)}</button>`;
   }
-  /* 账户涨幅 ≥ 5%：提示卖出一半（点提示即执行） */
+  /* 持仓涨幅 ≥ 刻度（默认 5%）：提示卖出一半股数（点提示即执行） */
   const warn = el<HTMLButtonElement>("kt-warn");
   if (warn) {
-    const hit = qtySum > 0 && accPct >= SELL_HINT;
+    const hint = sess.step && sess.step > 0 ? sess.step : STEP_DEFAULT;
+    const hit = qtySum > 0 && pct >= hint;
     warn.hidden = !hit;
-    if (hit) warn.textContent = `账户 +${accPct.toFixed(2)}%（≥${SELL_HINT}%），建议卖出一半 · 点此执行`;
+    if (hit) warn.textContent = `持仓 +${pct.toFixed(2)}%（≥${hint}%），建议卖出一半 ${fmt(Math.floor(qtySum / 2), 0)} 股 · 点此执行`;
   }
   /* 加减仓提示：本根 K 线触发的档位（与图上标记同源） */
   const sig = el("kt-sig");
@@ -1085,6 +1222,14 @@ function sync(): void {
     const hit = qtySum > 0 && pct >= CLOSE_HINT;
     warn2.hidden = !hit;
     if (hit) warn2.textContent = `持仓 +${pct.toFixed(2)}%（≥${CLOSE_HINT}%），建议一键清仓 · 点此执行`;
+  }
+  /* 回到建仓价：按「接回%」（占首仓金额）提醒买回，点提示即执行 */
+  const warn3 = el<HTMLButtonElement>("kt-warn3");
+  if (warn3) {
+    warn3.hidden = !pull;
+    if (pull) {
+      warn3.textContent = `回到第 ${pull.round} 次建仓价 ${px(pull.price)} · 接回 ${fmt(backAmtOf(sess), 0)} 元（首仓的 ${backPctOf(sess)}%）· 点此执行`;
+    }
   }
   const sellBtn = el<HTMLButtonElement>("kt-sell");
   if (sellBtn) sellBtn.disabled = qtySum <= 0;
@@ -1126,43 +1271,130 @@ export interface TrainChartMark {
   sub?: string;
 }
 
-/** 建仓价：最早一条买入记录的成交价 */
-function firstTrade(): Trade | null {
-  const buys = sess?.trades.filter((t) => t.side !== "sell") ?? [];
-  if (!buys.length) return null;
-  return buys.reduce((a, b) => (b.date < a.date ? b : a));
+/** 建仓价：每次「重新建仓」的成交价 —— 首笔买入、空仓后重买、按提示「回建仓价接回」。
+ *  后续跌回这个价就是下一次接回/加仓的提醒基准（新一次建仓价可能比上一次低）。 */
+interface BuildPoint { round: number; trade: Trade; price: number }
+
+function buildPoints(): BuildPoint[] {
+  if (!sess) return [];
+  const list = [...liveTrades(sess)].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const out: BuildPoint[] = [];
+  let held = 0;
+  for (const t of list) {
+    if (t.side === "sell") { held -= t.qty; continue; }
+    if (!out.length || held <= 0 || t.note.includes("回建仓价接回")) {
+      out.push({ round: out.length + 1, trade: t, price: t.price });
+    }
+    held += t.qty;
+  }
+  return out;
 }
 
+/** 当前有效建仓价 = 最近一次建仓的成交价（旧逻辑固定用首笔，第二/三次建仓后提醒会错位） */
 export function trainAnchor(): number | null {
-  return active ? (firstTrade()?.price ?? null) : null;
+  if (!active) return null;
+  const pts = buildPoints();
+  return pts.length ? pts[pts.length - 1].price : null;
 }
 
-/** 上涨/下跌段确认幅度：低点 → 高点（或高点 → 低点）≥ 该值（%）。
- *  成立后若转向，起点改为该极值；收盘突破起点则视为原逻辑被否认，起点改为本段另一端极值。 */
+/** 图上水平参考线：每轮建仓画三根 —— 建仓价（实线）、减仓线（建仓价 +刻度%）、
+ *  加仓线（建仓价 −刻度%）。颜色按建仓轮次区分（1 灰 / 2 橙 / 3 蓝），旧轮次淡化，只留最近 3 轮。 */
+export interface TrainLevel { price: number; label: string; token: string; dash?: boolean; dim?: boolean }
+
+export function trainLevels(): TrainLevel[] {
+  const h = host;
+  if (!active || !sess || !h) return [];
+  const stepPct = sess.step && sess.step > 0 ? sess.step : STEP_DEFAULT;
+  const pts = buildPoints().slice(-3);
+  const tokens = ["dim", "accent", "#4DABF7"];
+  const out: TrainLevel[] = [];
+  pts.forEach((p, i) => {
+    const latest = i === pts.length - 1;
+    const token = tokens[i] ?? "dim";
+    out.push({ price: p.price, label: `建仓${p.round}`, token, dim: !latest });
+    out.push({ price: roundP(p.price * (1 + stepPct / 100)), label: `减仓${p.round}`, token, dash: true, dim: !latest });
+    out.push({ price: roundP(p.price * (1 - stepPct / 100)), label: `加仓${p.round}`, token, dash: true, dim: !latest });
+  });
+  return out;
+}
+
+/** 首次建仓的那一笔（图上「建仓」标记与推演起点用它） */
+function firstTrade(): Trade | null {
+  return buildPoints()[0]?.trade ?? null;
+}
+
+/** 首仓金额：首次建仓的实际成交金额（建仓 10 万 → 100000） */
+function buildAmtOf(): number {
+  const ft = buildPoints()[0];
+  return ft ? ft.price * ft.trade.qty : 0;
+}
+
+/** 接回金额 = 首仓金额 × 接回%（默认 50%），受可用现金约束 */
+function backAmtOf(s: Session): number {
+  return Math.min((buildAmtOf() * backPctOf(s)) / 100, cashOf(s));
+}
+
+/** 回建仓价信号：本轮建仓后曾涨过一格（刻度%），本根最低回到建仓价 → 该补一笔。
+ *  基准始终是最新一次建仓价；每轮只提醒一次（接回后该轮结束，下一次跌回新价再提醒）。 */
+function pullbackSignal(list: Bar[], cut: string, bar: Bar | null): { price: number; round: number } | null {
+  if (!sess) return null;
+  const pts = buildPoints();
+  const bp = pts[pts.length - 1];
+  if (!bp || !bar || bar.date <= bp.trade.date) return null;
+  if (heldOf(sess) <= 0) return null;
+  if (liveTrades(sess).some((t) => t.side !== "sell" &&
+    t.note.includes("回建仓价接回") && t.date > bp.trade.date)) return null;
+  const stepPct = sess.step && sess.step > 0 ? sess.step : STEP_DEFAULT;
+  let hi = 0;
+  for (const b of list) if (b.date >= bp.trade.date && b.date <= cut && b.high > hi) hi = b.high;
+  if (hi < bp.price * (1 + stepPct / 100)) return null;
+  if (bar.low > bp.price * 1.002) return null;
+  return { price: bp.price, round: bp.round };
+}
+
+/** 点提示：按「接回%」（首仓金额的一半）买回，受可用现金约束，备注便于复盘识别 */
+function addOnPullback(): void {
+  const h = host;
+  if (!h || !sess) return;
+  readFunds();
+  const price = Number(el<HTMLInputElement>("kt-price")?.value);
+  if (!(price > 0)) { h.toast("价格无效"); return; }
+  const amt = backAmtOf(sess);
+  if (!(amt > 0)) { h.toast("可用资金不足"); return; }
+  const amtEl = el<HTMLInputElement>("kt-amt");
+  if (amtEl) amtEl.value = String(Math.round(amt));
+  const noteEl = el<HTMLInputElement>("kt-note");
+  if (noteEl) noteEl.value = "回建仓价接回";
+  buy();
+}
+
+/** 上涨段确认幅度：低点 → 高点 ≥ 该值（%）即视为一波有效上涨。
+ *  与波段统计同一枢轴口径——上一波上涨的终点，就是下一波下跌的起点（同一根 K 线）。 */
 const SWING_CONFIRM = 10;
 
 /** 逐根推演交易逻辑：
  *  · 建仓后先以建仓价为基准，跌一格标「加X%」、涨一格标「减X%」；
- *  · 出现 ≥10% 的上涨段并转跌后，起点切到该高点，进入「下跌逻辑」；
- *  · 下跌逻辑中收盘重新站上起点 → 逻辑被否认，起点改为本段最低点（转涨），涨一格标「减X%」；
- *  · 上涨逻辑中收盘跌破起点 → 逻辑被否认，起点改为本段最高点（转跌），跌一格标「加X%」；
- *  · 任一逻辑中反向走满 10% 且转向，同样把起点改到该极值（重算）。 */
+ *  · 一旦反弹从最低点走满 10%，下跌逻辑立即被否（不等收盘转跌），
+ *    起点当场改到该反弹高点并标「重算」，此后跌一格标「加X%」；
+ *  · 起点之后若再创新高，起点跟着抬到新高（上涨段还在延伸，终点未定）。 */
 export function trainMarks(): TrainChartMark[] {
   const h = host;
   if (!active || !sess || !h) return [];
   const cut = sess.cut;
   /* 反弹监测（以训练起点为准，未建仓也标）：起点以来最低点 → 之后最高价。
-     ≥8% 标「反弹」（下跌逻辑仍成立），≥10% 标「否认」（反弹过强）；创新低后重新起算。 */
+     ≥8% 标「反弹」（下跌逻辑仍成立），≥10% 标「否认」并在反弹高点打「重算」——
+     逻辑起点就此改到该高点，与波段统计同一枢轴；创新低后重新起算。 */
   const rebound: TrainChartMark[] = [];
-  let rbLow = Infinity, rbHigh = 0, rb8 = false, rb10 = false;
+  let rbLow = Infinity, rbHigh = 0, rbHighDate = "", rb8 = false, rb10 = false;
   for (const b of h.bars()) {
     if (b.date < sess.start || b.date > cut) continue;
-    if (b.low < rbLow) { rbLow = b.low; rbHigh = b.high; rb8 = false; rb10 = false; }
-    else if (b.high > rbHigh) rbHigh = b.high;
+    if (b.low < rbLow) { rbLow = b.low; rbHigh = b.high; rbHighDate = b.date; rb8 = false; rb10 = false; }
+    else if (b.high > rbHigh) { rbHigh = b.high; rbHighDate = b.date; }
     if (!(rbLow > 0) || rbHigh <= 0) continue;
     const rb = (rbHigh / rbLow - 1) * 100;
     if (rb >= 10 && !rb10) {
       rebound.push({ date: b.date, kind: "reboundNeg", text: `反弹 +${rb.toFixed(1)}%`, sub: "下跌逻辑被否认" });
+      rebound.push({ date: rbHighDate, kind: "reset", text: `重算 ${px(rbHigh)}`, price: rbHigh });
       rb10 = true; rb8 = true;
     } else if (rb >= 8 && !rb8) {
       rebound.push({ date: b.date, kind: "rebound", text: `反弹 +${rb.toFixed(1)}%`, sub: "下跌逻辑仍成立" });
@@ -1174,119 +1406,47 @@ export function trainMarks(): TrainChartMark[] {
   const step = sess.step && sess.step > 0 ? sess.step : STEP_DEFAULT;
   const bars = h.bars().filter((b) => b.date >= first.date && b.date <= cut);
   const out: TrainChartMark[] = [...rebound, { date: first.date, kind: "build", text: "建仓" }];
-  /** 枢轴之后到当前根之间的极值 → [价格, 日期]：
-      起点/终点必须落在同一根 K 线（高点既是上涨终点，也是下跌起点）。 */
-  const extremeAfter = (from: string, upto: number, kind: "high" | "low"): [number, string] => {
-    let p = kind === "high" ? -Infinity : Infinity;
-    let d = bars[upto].date;
-    for (let j = upto; j >= 0 && bars[j].date > from; j--) {
-      const v = kind === "high" ? bars[j].high : bars[j].low;
-      if (kind === "high" ? v > p : v < p) { p = v; d = bars[j].date; }
-    }
-    return [p, d];
-  };
   const conf = SWING_CONFIRM / 100;
-  let anchor = first.price;                 // 阶段一基准：建仓价
+  const anchor = first.price;               // 阶段一基准：建仓价
   let addLv = 1, cutLv = 1;
-  let swingLow = first.price;               // 本轮最低点（用于确认上涨段）
-  let peak: number | null = null;           // 已确认的上涨高点，等下一根转跌后切换起点
-  let peakDate = "";
-  let prevClose = first.price;
-  let switched = false;                     // 是否已进入「按逻辑起点」推演
-  let dir: "down" | "up" = "down";
-  let start = first.price;                  // 当前逻辑起点
-  let lo = first.price, hi = first.price;   // 本段极值
-  let loDate = first.date, hiDate = first.date;   // 极值所在 K 线（标记落点）
+  let swingLow = first.price;               // 建仓以来的最低点（用来量反弹幅度）
+  let start = first.price;                  // 当前下跌逻辑起点（= 最近一波上涨的高点）
+  let switched = false;                     // 是否已按反弹高点改写起点
   for (let bi = 0; bi < bars.length; bi++) {
     const b = bars[bi];
     if (b.date === first.date) {
       swingLow = Math.min(swingLow, b.low);
-      lo = Math.min(lo, b.low); hi = Math.max(hi, b.high);
-      loDate = hiDate = b.date;
-      prevClose = b.close;
       continue;
     }
-    const loPrev = lo, hiPrev = hi;
-    const loDatePrev = loDate, hiDatePrev = hiDate;
-    if (b.low < lo) { lo = b.low; loDate = b.date; }
-    if (b.high > hi) { hi = b.high; hiDate = b.date; }
-    const down = b.close < prevClose, up = b.close > prevClose;
-
     if (!switched) {
-      /* 阶段一：建仓价基准的双向档位 */
-      if (peak == null) {
-        // 用本根之前的最低点测量：低点在高点之前，才算一段「低点 → 高点」的上涨
-        if (b.high / swingLow - 1 >= conf) { peak = b.high; peakDate = b.date; }
-        swingLow = Math.min(swingLow, b.low);
-      } else if (b.high > peak && b.close >= prevClose) {
-        peak = b.high;
-        peakDate = b.date;
-      }
-      if (peak != null && b.date > peakDate && down) {
-        // 标记落回高点那根：上一波上涨的终点与下跌逻辑的起点是同一个点
-        out.push({ date: peakDate, kind: "reset", text: `重算 ${px(peak)}`, price: peak });
+      /* 阶段一：建仓价基准的双向档位；同时量反弹，走满 10% 立即改写起点 */
+      if (b.high / swingLow - 1 >= conf) {
+        start = b.high;
+        // 标记落在高点那根：上一波上涨的终点就是下跌逻辑的起点
+        out.push({ date: b.date, kind: "reset", text: `重算 ${px(start)}`, price: start });
         switched = true;
-        dir = "down"; start = peak;
-        hi = start; hiDate = peakDate;
-        const [nl, nd] = extremeAfter(peakDate, bi, "low");
-        if (nl < b.low) { lo = nl; loDate = nd; } else { lo = b.low; loDate = b.date; }
-        addLv = 1; cutLv = 1;
-        peak = null;
-      } else if (b.close <= anchor * (1 - addLv * step / 100)) {
+        addLv = 1;
+        continue;
+      }
+      swingLow = Math.min(swingLow, b.low);
+      if (b.close <= anchor * (1 - addLv * step / 100)) {
         out.push({ date: b.date, kind: "add", text: `加${addLv * step}%` });
         addLv++;
       } else if (b.close >= anchor * (1 + cutLv * step / 100)) {
         out.push({ date: b.date, kind: "cut", text: `减${cutLv * step}%` });
         cutLv++;
       }
-      prevClose = b.close;
       continue;
     }
-
-    if (dir === "down") {
-      if (b.close > start) {                       // 下跌逻辑被否认 → 起点改为本段最低点（同一根）
-        out.push({ date: loDate, kind: "flipUp", text: `转涨 ${px(lo)}`, price: lo });
-        dir = "up"; start = lo;
-        const [nh, nd] = extremeAfter(loDate, bi, "high");
-        if (nh > b.high) { hi = nh; hiDate = nd; } else { hi = b.high; hiDate = b.date; }
-        addLv = 1; cutLv = 1;
-      } else {
-        if (hiPrev > start && hiPrev / loPrev - 1 >= conf && down) {
-          // 强反弹后转跌：反弹高点就是新的下跌起点（标记落回高点那根）
-          out.push({ date: hiDatePrev, kind: "reset", text: `重算 ${px(hiPrev)}`, price: hiPrev });
-          start = hiPrev; hi = start; hiDate = hiDatePrev;
-          const [nl, nd] = extremeAfter(hiDatePrev, bi, "low");
-          if (nl < b.low) { lo = nl; loDate = nd; } else { lo = b.low; loDate = b.date; }
-          addLv = 1; cutLv = 1;
-        }
-        if (b.close <= start * (1 - addLv * step / 100)) {
-          out.push({ date: b.date, kind: "add", text: `加${addLv * step}%` });
-          addLv++;
-        }
-      }
-    } else {
-      if (b.close < start) {                       // 上涨逻辑被否认 → 起点改为本段最高点（同一根）
-        out.push({ date: hiDate, kind: "flipDown", text: `转跌 ${px(hi)}`, price: hi });
-        dir = "down"; start = hi;
-        const [nl, nd] = extremeAfter(hiDate, bi, "low");
-        if (nl < b.low) { lo = nl; loDate = nd; } else { lo = b.low; loDate = b.date; }
-        addLv = 1; cutLv = 1;
-      } else {
-        if (loPrev < start && 1 - loPrev / hiPrev >= conf && up) {
-          // 强回落转涨：回落低点就是新的上涨起点（标记落回低点那根）
-          out.push({ date: loDatePrev, kind: "reset", text: `重算 ${px(loPrev)}`, price: loPrev });
-          start = loPrev; lo = start; loDate = loDatePrev;
-          const [nh, nd] = extremeAfter(loDatePrev, bi, "high");
-          if (nh > b.high) { hi = nh; hiDate = nd; } else { hi = b.high; hiDate = b.date; }
-          addLv = 1; cutLv = 1;
-        }
-        if (b.close >= start * (1 + cutLv * step / 100)) {
-          out.push({ date: b.date, kind: "cut", text: `减${cutLv * step}%` });
-          cutLv++;
-        }
-      }
+    /* 下跌逻辑：起点就是最近一波上涨的终点；再创新高则起点跟着抬到新高 */
+    if (b.high > start) {
+      start = b.high;
+      addLv = 1;
     }
-    prevClose = b.close;
+    if (b.close <= start * (1 - addLv * step / 100)) {
+      out.push({ date: b.date, kind: "add", text: `加${addLv * step}%` });
+      addLv++;
+    }
   }
   /* 实际成交标记（优先于策略信号覆盖同一根）：每笔建仓/加仓/减仓都编号标出成交价，
      买入另标该笔对应的下一档加仓价；卖出标成「第N次减仓」。 */

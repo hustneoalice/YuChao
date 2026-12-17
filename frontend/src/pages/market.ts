@@ -12,8 +12,8 @@ import { bindNoteHover, hideNotePop, initNoteEditor, noteChipHtml, openNoteModal
 import { openGroupPanel, openWatchPanel } from "../watch";
 import { stockSearch, type StockSearchHandle } from "../searchbox";
 import { refreshSparksIn, sparkSvg } from "../sparks";
-import { TRENDS, setTrendPalette, trendPaletteKey, IND_DEFS, IND_CATS, IND_BY_KEY, type KlineChartHandle, type MainKey, type SubKey, type RangeFund, type RangeStats, type PickBar, setUdGraph } from "./kline";
-import { initTrain, trainAnchor, trainCut, trainMarks, trainOnSymbol, trainRefresh, trainReplay, trainStartAt, trainingActive, type TrainArchive } from "./train";
+import { TRENDS, setTrendPalette, trendPaletteKey, IND_DEFS, IND_CATS, IND_BY_KEY, type KlineChartHandle, type MainKey, type SubKey, type RangeFund, type RangeStats, type PickBar, type UdSnap, setUdGraph, isUdGraphOn } from "./kline";
+import { initTrain, trainAnchor, trainCut, trainLevels, trainMarks, trainOnSymbol, trainRefresh, trainReplay, trainingActive, type TrainArchive } from "./train";
 import { createChartPanel, quoteHeadHtml, type ChartPanelHandle } from "../chartpanel";
 import { createIntraday, type IntradayHandle } from "../intraday";
 import { shareholderBody, bindShareholders, prefetchShareholders } from "../shareholders";
@@ -22,7 +22,7 @@ import { bindOrderbook, bindTrades, headSubHtml, orderbookBody, tradesBody, pref
 
 export const SEG6 = ["超跌", "反弹", "突破", "超涨", "回踩", "跌破"];
 
-export interface CurStock { symbol: string; name: string; trendFocus?: { date?: string } }
+export interface CurStock { symbol: string; name: string; trendFocus?: { date?: string }; day?: string }
 /** 多周期布局：single 单屏 / h 左右双列 / v 上下两层 / quad 四格（策影同款） */
 export type KLayout = "single" | "h" | "v" | "quad";
 type PKey = "t" | "60" | "120" | "d" | "w" | "m" | "q";
@@ -52,6 +52,10 @@ export const mk = {
   lineBox: localStorage.getItem("yc_kbox") === "1",   // 箱体区间（横向震荡，主图叠加）
   linePat: localStorage.getItem("yc_kpat") === "1",   // 反转形态（W底/M头/头肩，主图叠加）
   minuteData: null as { date: string; prevClose: number | null; bars: Bar[] } | null,
+  /* 指定交易日的分时（K 线右键「看当日分时」）：非空时覆盖 minuteData，切标的即作废 */
+  dayData: null as { date: string; prevClose: number | null; bars: Bar[]; note?: string } | null,
+  /* 待定位的交易日：下一次渲染日 K 时滚动到该日期（用完即清） */
+  focusDate: null as string | null,
   m60: null as Bar[] | null, // 60 分钟K（腾讯实时拉取，不落库）
   m120: null as Bar[] | null, // 120 分钟K（后端由 60 分钟合成，不落库）
   from: null as { page: string; label: string } | null,
@@ -178,13 +182,49 @@ let fq: Fq = ((): Fq => {
   return v === "raw" || v === "hfq" ? v : "qfq";
 })();
 /** 当前复权口径（K线缓存键 / 历史分时对齐用） */
-function curAdjust(): Fq { return fq; }
-const kkey = (sym: string): string => `${sym}|${fq}`;
+function curAdjust(): Fq { return wantFq(); }
+/** 训练模式固定前复权：建仓/减仓/加仓线都按前复权价算，切复权口径会让标记错位 */
+function wantFq(): Fq { return trainingActive() ? "qfq" : fq; }
+const kkey = (sym: string): string => `${sym}|${wantFq()}`;
 /** 列表批量报价的快照（自选卡/自选页/成分股表都已拉过一次）：切过去先用它秒上屏，再后台校准 */
 const qprime = new Map<string, { q: Quote; at: number }>();
 const QPRIME_TTL = 60_000;
 let curCtl: AbortController | null = null;                     // 切换即中止上一只在途请求
 let barsSym = "";                                              // mk.bars 当前归属的标的（换标的后旧K线不可用于新标的价格）
+let barsAdj: string = "";                                      // mk.bars 实际复权口径（训练固定前复权，需要比对后重载）
+
+/** 涨跌统计固定用不复权（用户要求）：单独取一份 raw 序列，日期与主图一一对应 */
+const rawStats = new Map<string, { bars: { high: number; low: number; open?: number; close?: number; date?: string }[]; at: number }>();
+const rawBusy = new Set<string>();
+const RAW_TTL = 10 * 60_000;
+function ensureStatsBars(sym: string): void {
+  const kl = activeKl();
+  if (!kl) return;
+  if (fq === "raw" || wantFq() === "raw") { kl.setStatsBars(null); return; }   // 主图本身就是不复权
+  const hit = rawStats.get(sym);
+  if (hit && Date.now() - hit.at < RAW_TTL) { kl.setStatsBars(hit.bars); return; }
+  if (rawBusy.has(sym)) return;
+  rawBusy.add(sym);
+  kl.setStatsBars(null);
+  void marketApi.kline({ symbol: sym, adjust: "raw", limit: 5000 })
+    .then((k) => {
+      rawStats.set(sym, { bars: k.bars, at: Date.now() });
+      if (mk.cur?.symbol === sym) { activeKl()?.setStatsBars(k.bars); refreshUdCard(); }
+    })
+    .catch(() => {})
+    .finally(() => rawBusy.delete(sym));
+}
+
+/** 训练模式固定前复权：口径和当前 K 线不一致就重载一次 */
+function syncTrainFq(): void {
+  if (!mk.cur || !barsAdj || barsAdj === wantFq()) return;
+  void openStock(mk.cur);
+}
+/** 复权下拉跟随实际口径（训练中显示前复权，而不是用户记忆的口径） */
+function syncAdjustUI(): void {
+  const sel = document.getElementById("kl-adjust") as HTMLSelectElement | null;
+  if (sel && sel.value !== wantFq()) sel.value = wantFq();
+}
 
 /** 列表拿到批量报价后调用：给切换铺一条「立刻有数」的底 */
 export function primeQuotes(items: Quote[]): void {
@@ -223,7 +263,7 @@ export function warmStock(symbol: string): void {
     if (!qcache.has(symbol)) void marketApi.quote(symbol).then((q) => { if (q) qcache.set(symbol, { q, at: Date.now() }); }).catch(() => {});
     return;
   }
-  void marketApi.kline({ symbol, adjust: fq, limit: 5000 }).then((k) => kcachePut(symbol, k)).catch(() => {});
+  void marketApi.kline({ symbol, adjust: wantFq(), limit: 5000 }).then((k) => kcachePut(symbol, k)).catch(() => {});
   void marketApi.quote(symbol).then((q) => { if (q) qcache.set(symbol, { q, at: Date.now() }); }).catch(() => {});
 }
 
@@ -237,6 +277,7 @@ function schedulePanels(symbol: string): void {
     void Promise.allSettled([
       prefetchChips(symbol), prefetchShareholders(symbol), prefetchTrend60(symbol),
       prefetchDepth(symbol), prefetchTrades(symbol),
+      prefetchMinute(symbol), prefetchM120(symbol),   // 分时/120分随开仓一起预取：首次切周期不再等外网
     ]).then(() => { if (mk.cur?.symbol === symbol) renderRight(); });
   }, 300);
 }
@@ -277,10 +318,13 @@ export async function openStock(s: CurStock, from?: { page: string; label: strin
     if (!mk.subInds.includes("trendhistogram")) mk.subInds = [...mk.subInds, "trendhistogram"];
   }
   mk.from = from ?? null;
+  mk.dayData = null;                                          // 换标的：指定日分时作废
+  mk.focusDate = null;
   // 换标的：框选区间 / 单根选中 / 连线测量都作废（选区属于上一只票，跨标的同步资金是错误的）
   mk.range = null;
   mk.pick = null;
-  kls.forEach((k) => { k?.clearRange(false); k?.clearPick(false); k?.clearMeasure(); });
+  // 涨跌统计的不复权序列也作废：别的标的日期序列可能等长，留着会被误用一帧
+  kls.forEach((k) => { k?.clearRange(false); k?.clearPick(false); k?.clearMeasure(); k?.setStatsBars(null); });
   localStorage.setItem("yc_last_symbol", `${s.symbol}|${s.name}`);
   pushRecent(s);                                               // 手机版置顶标题的左右翻列表
   renderBackbar();
@@ -310,22 +354,21 @@ export async function openStock(s: CurStock, from?: { page: string; label: strin
     // 缓存命中：立即整屏渲染，然后 SWR 静默回验（末根可能被盘中轮询推进过）
     mk.bars = hit.bars;
     barsSym = s.symbol;
+    barsAdj = hit.adjust;
     trainOnSymbol(s.symbol);                                   // 训练会话按标的切换（有存档即续训）
-    mk.minuteData = null;
-    minuteAt = 0;
-    mk.m60 = null;
-    mk.m120 = null;
+    hydratePeriodCache(s.symbol);                              // 回切过的标的分时/分钟序列直接复用缓存
     barsReady = true;
     renderKline();
     renderRight();
     showBriefing();
     startPoll();
-    marketApi.kline({ symbol: s.symbol, adjust: fq, limit: 5000 }, { signal: ctl.signal })
+    marketApi.kline({ symbol: s.symbol, adjust: wantFq(), limit: 5000 }, { signal: ctl.signal })
       .then((k) => {
         kcachePut(s.symbol, k);
         if (mk.cur?.symbol !== s.symbol) return;               // 用户又切走了：只留缓存
         mk.bars = k.bars;
         barsSym = s.symbol;
+        barsAdj = k.adjust;
         renderKline();
       })
       .catch(() => {});
@@ -334,16 +377,14 @@ export async function openStock(s: CurStock, from?: { page: string; label: strin
   // K线先渲染不等 quote（实时快照慢/被掐时不再拖住首屏），
   // quote 到达后单独刷新右列（基本信息卡/资金流/估值等）
   try {
-    const k = await marketApi.kline({ symbol: s.symbol, adjust: fq, limit: 5000 }, { signal: ctl.signal });
+    const k = await marketApi.kline({ symbol: s.symbol, adjust: wantFq(), limit: 5000 }, { signal: ctl.signal });
     kcachePut(s.symbol, k);                                    // 过期回包也入缓存（回切免费）
     if (mk.cur?.symbol !== s.symbol) return;                   // 用户已切到别的标的，丢弃过期回包
     mk.bars = k.bars;
     barsSym = s.symbol;
+    barsAdj = k.adjust;
     trainOnSymbol(s.symbol);                                   // 训练会话按标的切换（有存档即续训）
-    mk.minuteData = null;                      // 换标的：分时/60分/120分缓存作废，切到时重拉
-    minuteAt = 0;
-    mk.m60 = null;
-    mk.m120 = null;
+    hydratePeriodCache(s.symbol);                              // 换标的：清空旧序列，命中过的标的直接复用
     barsReady = true;
     renderKline();
     renderRight();
@@ -650,6 +691,14 @@ export function initMarket(): void {
     mk.mainInds = [...mk.mainInds, "updown"];
     saveKPrefs();
   }
+  // 多标签页同步：别的窗口拨了开关，这里跟着重画，避免开关态和图形各说各话
+  window.addEventListener("storage", (e) => {
+    if (e.key !== "yc_ud_graph") return;
+    setUdGraph(e.newValue === "1");
+    if (isUdGraphOn()) renderKline();
+    else kls.forEach((k) => k?.resize());
+    refreshUdCard();
+  });
   initRcolResize();
   // 列表行 hover 预取（全局委托：自选/目标/成分/核心标共用 table 组件的 tr[data-key]）：
   // 悬停 120ms 才预热——扫过不触发，停留才拉；点下去时 K线大概率已在缓存里，切换 0 等待
@@ -752,18 +801,23 @@ export function initMarket(): void {
     toggleSeg("kl-period", b);
     setPanelPeriod(mk.active, b.dataset.p as PKey);
   });
-  // 复权口径切换：换缓存键重拉日线（周长周期同源重聚合），不改其他设置
-  document.querySelectorAll<HTMLElement>("#kl-adjust button").forEach((b) =>
-    b.classList.toggle("on", b.dataset.fq === fq));
-  document.getElementById("kl-adjust")!.addEventListener("click", (e) => {
-    const b = (e.target as HTMLElement).closest("button") as HTMLElement | null;
-    const v = b?.dataset.fq as Fq | undefined;
-    if (!b || !v || v === fq) return;
-    fq = v;
-    try { localStorage.setItem("yc_fq", fq); } catch { /* 配额满忽略 */ }
-    toggleSeg("kl-adjust", b);
-    if (mk.cur) void openStock(mk.cur);
-  });
+  // 复权口径下拉：换缓存键重拉日线（周长周期同源重聚合），不改其他设置
+  const fqSel = document.getElementById("kl-adjust") as HTMLSelectElement | null;
+  if (fqSel) {
+    fqSel.value = fq;
+    fqSel.addEventListener("change", () => {
+      const v = fqSel.value as Fq;
+      if (trainingActive()) {
+        toast("训练模式固定前复权，退出训练后可切换");
+        fqSel.value = wantFq();
+        return;
+      }
+      if (v === fq) return;
+      fq = v;
+      try { localStorage.setItem("yc_fq", fq); } catch { /* 配额满忽略 */ }
+      if (mk.cur) void openStock(mk.cur);
+    });
+  }
   // 多分屏（左右/上下/四格）已移除：固定单屏
   // 面板交互：点选焦点（周期切换统一在 chartbar 周期段）
   document.getElementById("kl-panels")!.addEventListener("click", (e) => {
@@ -805,17 +859,14 @@ export function initMarket(): void {
   document.addEventListener("yc:kl-measure-off", () => setKlMeasureMode(false));
   document.addEventListener("yc:kl-range", onKlRange);
   document.addEventListener("yc:kl-pick", onKlPick);
-  // K 线右键「从这根开始训练」：kline.ts 只负责弹菜单，训练会话仍由 train.ts 建
-  document.addEventListener("yc:train-start", (e) => {
-    const d = (e as CustomEvent<{ date?: string }>).detail?.date;
-    if (d) trainStartAt(d);
-  });
-  // K 线右键「看当日分时」：历史日期的日内走势（5 分钟线，弹窗）
+  // K 线右键「看当日分时」：直接在本页分时面板打开该交易日（不弹窗）
   document.addEventListener("yc:kl-day", (e) => {
-    const d = (e as CustomEvent<{ date?: string }>).detail?.date;
-    if (d) void openHistIntraday(d);
+    const { date, symbol } = (e as CustomEvent<{ date?: string; symbol?: string }>).detail ?? {};
+    if (!date) return;
+    if (!symbol || symbol === mk.cur?.symbol) { void openDayIntraday(date); return; }
+    // 从全景等别的面板右键：先切到该标的行情页，再打开当日分时
+    void openStock({ symbol, name: symbol }, null).then(() => openDayIntraday(date));
   });
-  window.addEventListener("resize", () => { hday?.resize(); });
   // 存档复盘：先切到存档标的，再把会话还原到存档起点
   document.addEventListener("yc:replay-archive", (e) => {
     const a = (e as CustomEvent<{ archive?: TrainArchive }>).detail?.archive;
@@ -838,7 +889,9 @@ export function initMarket(): void {
     },
     rerender: () => {
       panelKey.length = 0;                 // 训练推进后视图贴到新的末根
-      renderKline();
+      renderKline();                       // 先按当前数据上屏（等网络会多露一根未来K线）
+      syncAdjustUI();                      // 复权按钮亮到实际口径
+      syncTrainFq();                       // 进出训练切换了口径：静默重载为前复权 / 还原用户口径
     },
     relayout: () => requestAnimationFrame(() => klResize()),
     visibleEnd: () => activeKl()?.visibleEnd() ?? null,
@@ -883,6 +936,7 @@ export function initMarket(): void {
     const on = !autoBtn.classList.contains("on");
     autoBtn.classList.toggle("on", on);
     localStorage.setItem("yc_autoh", on ? "1" : "0");
+    localStorage.removeItem("yc_pane_h");      // 手动拖过的高度作废，回到智能 / 固定分配
     kls.forEach((k) => k?.applyHeights());
     notifyLocal("prefs");
   });
@@ -1118,9 +1172,11 @@ export function initMarket(): void {
       if (!name) return;
       if (PRESETS[name]) { toast("与内置方案重名，请换个名字"); return; }
       const map = readCustomPresets();
+      const exists = Boolean(map[name]);
+      if (exists && !confirm(`已存在自定义方案「${name}」，用当前指标组合覆盖它？`)) return;
       map[name] = { main: [...mk.mainInds], sub: [...mk.subInds] };
       localStorage.setItem("yc_klpresets", JSON.stringify(map));
-      toast(`已保存方案「${name}」`);
+      toast(exists ? `已覆盖方案「${name}」` : `已保存方案「${name}」`);
       renderIpanel();
       return;
     }
@@ -1570,26 +1626,120 @@ export function barsFor(p: PKey): Bar[] {
   return p === "d" ? daily : aggDaily(daily, p);
 }
 
-/** 分时/60分/120分数据按需拉取（后端 TTL 缓存 30s/120s，重复切回不打接口） */
+/* 分时/120分按标的缓存（打开个股即预取，切周期/回切标的零等待；TTL 与后端 TTL 对齐）。
+   60分共用趋势卡的 trend60Cache，避免同一份序列重复请求。 */
+type MinutePeriod = { date: string; prevClose: number | null; bars: Bar[] };
+const MINUTE_TTL = 30_000;
+const M120_TTL = 120_000;
+const PERIOD_CACHE_MAX = 24;
+const minuteCache = new Map<string, { data: MinutePeriod; at: number }>();
+const m120Cache = new Map<string, { bars: Bar[]; at: number }>();
+const minutePending = new Map<string, Promise<MinutePeriod>>();
+const m120Pending = new Map<string, Promise<Bar[]>>();
+
+function trimPeriodCache<V>(cache: Map<string, V>): void {
+  while (cache.size > PERIOD_CACHE_MAX) cache.delete(cache.keys().next().value!);
+}
+
+/** 预取/按需拉取共用：同一标的在途请求只发一次 */
+function loadMinute(symbol: string): Promise<MinutePeriod> {
+  const pending = minutePending.get(symbol);
+  if (pending) return pending;
+  const req = marketApi.minute(symbol).then((d) => {
+    const data: MinutePeriod = {
+      date: d.date, prevClose: d.prev_close ?? null,
+      bars: d.bars.map((b) => ({ ...b, baseline: d.prev_close ?? undefined })) as Bar[],
+    };
+    minuteCache.set(symbol, { data, at: Date.now() });
+    trimPeriodCache(minuteCache);
+    if (mk.cur?.symbol === symbol) { mk.minuteData = data; minuteAt = Date.now(); }
+    return data;
+  }).finally(() => { minutePending.delete(symbol); });
+  minutePending.set(symbol, req);
+  return req;
+}
+
+function prefetchMinute(symbol: string, force = false): Promise<MinutePeriod> {
+  const hit = minuteCache.get(symbol);
+  if (!force && hit && Date.now() - hit.at < MINUTE_TTL) return Promise.resolve(hit.data);
+  return loadMinute(symbol);
+}
+
+function loadM120(symbol: string): Promise<Bar[]> {
+  const pending = m120Pending.get(symbol);
+  if (pending) return pending;
+  const req = marketApi.kline({ symbol, freq: "120" }).then((k) => {
+    m120Cache.set(symbol, { bars: k.bars, at: Date.now() });
+    trimPeriodCache(m120Cache);
+    if (mk.cur?.symbol === symbol) { mk.m120 = k.bars; m120At = Date.now(); }
+    return k.bars;
+  }).finally(() => { m120Pending.delete(symbol); });
+  m120Pending.set(symbol, req);
+  return req;
+}
+
+function prefetchM120(symbol: string, force = false): Promise<Bar[]> {
+  const hit = m120Cache.get(symbol);
+  if (!force && hit && Date.now() - hit.at < M120_TTL) return Promise.resolve(hit.bars);
+  return loadM120(symbol);
+}
+
+/** 换标的时先清空旧序列，再从按标的缓存回填（命中过的票切分时/60/120 直接出图） */
+function hydratePeriodCache(symbol: string): void {
+  const mt = minuteCache.get(symbol);
+  mk.minuteData = mt?.data ?? null;
+  minuteAt = mt?.at ?? 0;
+  const s60 = trend60Cache.get(symbol);
+  mk.m60 = s60?.bars ?? null;
+  const s120 = m120Cache.get(symbol);
+  mk.m120 = s120?.bars ?? null;
+  m120At = s120?.at ?? 0;
+}
+
+/** 分时/60分/120分数据按需拉取：缓存命中直接上屏，过期才回源（有预取在途时复用）。 */
 export async function ensurePeriodData(p: PKey): Promise<void> {
   const s = mk.cur;
   if (!s) return;
   try {
-    if (p === "t" && (!mk.minuteData || !mk.minuteData.bars.length)) {
-      const d = await marketApi.minute(s.symbol);
+    if (p === "t") {
+      const hit = minuteCache.get(s.symbol);
+      if (hit) {
+        mk.minuteData = hit.data;
+        minuteAt = hit.at;
+        if (Date.now() - hit.at < MINUTE_TTL) return;
+      } else if (mk.minuteData?.bars.length) {
+        return;                                     // 本次会话已持有，无需重复拉
+      }
+      const data = await loadMinute(s.symbol);
       if (mk.cur?.symbol !== s.symbol) return;
-      mk.minuteData = { date: d.date, prevClose: d.prev_close ?? null,
-        bars: d.bars.map((b) => ({ ...b, baseline: d.prev_close ?? undefined })) as Bar[] };
+      mk.minuteData = data;
       minuteAt = Date.now();
-    } else if (p === "60" && !mk.m60) {
-      const k = await marketApi.kline({ symbol: s.symbol, freq: "60" });
+    } else if (p === "60") {
+      const hit = trend60Cache.get(s.symbol);
+      if (hit) {
+        mk.m60 = hit.bars;
+        if (Date.now() - hit.at < TREND60_TTL) return;
+      } else if (mk.m60?.length) {
+        return;
+      }
+      await prefetchTrend60(s.symbol, true);
       if (mk.cur?.symbol !== s.symbol) return;
-      mk.m60 = k.bars;
-    } else if (p === "120" && !mk.m120) {
-      const k = await marketApi.kline({ symbol: s.symbol, freq: "120" });
+      const got = trend60Cache.get(s.symbol);
+      if (!got) throw new Error("分钟数据加载失败");
+      mk.m60 = got.bars;
+    } else if (p === "120") {
+      const hit = m120Cache.get(s.symbol);
+      if (hit) {
+        mk.m120 = hit.bars;
+        m120At = hit.at;
+        if (Date.now() - hit.at < M120_TTL) return;
+      } else if (mk.m120?.length) {
+        return;
+      }
+      const bars = await loadM120(s.symbol);
       if (mk.cur?.symbol !== s.symbol) return;
-      mk.m120 = k.bars;
-      m120At = Date.now();                       // 首拉即计时，盘中轮询按此节流
+      mk.m120 = bars;
+      m120At = Date.now();                         // 首拉即计时，盘中轮询按此节流
     }
   } catch (e) {
     toast((e as Error).message || "分钟数据加载失败");
@@ -1608,43 +1758,33 @@ let chartPanels: ChartPanelHandle[] = [];
 const intras: (IntradayHandle | null)[] = [];
 const intraEls: HTMLElement[] = [];
 
-/* ── 历史某日的分时（K 线右键「看当日分时」）：5 分钟线，复用同一套分时渲染 ── */
-let hday: IntradayHandle | null = null;
+/* ── 历史某日的分时（K 线右键「看当日分时」）：不弹窗，直接在本页分时面板打开 ── */
 let hdaySeq = 0;
 
-async function openHistIntraday(day: string): Promise<void> {
+/** 打开指定交易日分时：切到分时面板 → 拉该日 5 分钟线；日 K 记下日期，切回时定位到该日。 */
+async function openDayIntraday(day: string): Promise<void> {
   const s = mk.cur;
   if (!s || !day) return;
-  openModal("modal-hday");
-  const title = document.getElementById("hd-title");
-  const desc = document.getElementById("hd-desc");
-  const host = document.getElementById("hd-chart");
-  if (!host) return;
-  if (!hday) hday = createIntraday(host);
   const seq = ++hdaySeq;
-  if (title) title.textContent = `${s.name || s.symbol} · ${day} 分时`;
-  if (desc) desc.textContent = "5 分钟粒度 · 加载中…";
-  hday.setMessage("加载中…");
+  document.dispatchEvent(new CustomEvent("yc:goto-page", { detail: "market" }));
+  const i = mk.active;
+  mk.focusDate = day;                          // 切回日 K 时滚到这一天
+  mk.dayData = { date: day, prevClose: null, bars: [] };
+  if (mk.panels[i] !== "t") setPanelPeriod(i, "t");
+  mk.panels.forEach((p, j) => { if (p === "t") applyPanel(j); });
+  updateTitleMeta();
   try {
     const r = await marketApi.histIntraday(s.symbol, day, curAdjust());
-    if (seq !== hdaySeq || !hday) return;
-    if (!r.bars.length) {
-      hday.setMessage(`${day} 当日无分时数据（休市 / 停牌）`);
-      if (desc) desc.textContent = "5 分钟粒度 · 当日无成交";
-      return;
-    }
-    hday.setData({ symbol: s.symbol, date: day, prev_close: r.prev_close ?? null, bars: r.bars });
-    if (desc) {
-      const a = r.adjust === "qfq" ? "前复权" : r.adjust === "hfq" ? "后复权" : "不复权";
-      desc.textContent = `5 分钟粒度 · ${a} · ${r.bars.length} 根`;
-    }
+    if (seq !== hdaySeq || mk.cur?.symbol !== s.symbol || mk.dayData?.date !== day) return;
+    mk.dayData = { date: day, prevClose: r.prev_close ?? null, bars: r.bars,
+                   note: r.bars.length ? undefined : `${day} 当日无分时数据（休市 / 停牌）` };
   } catch {
-    if (seq !== hdaySeq || !hday) return;
-    hday.setMessage("该交易日分时暂不可用（数据源未安装或连接失败）");
-    if (desc) desc.textContent = "5 分钟粒度 · 加载失败";
-  } finally {
-    requestAnimationFrame(() => hday?.resize());
+    if (seq !== hdaySeq || mk.cur?.symbol !== s.symbol || mk.dayData?.date !== day) return;
+    mk.dayData = { date: day, prevClose: null, bars: [],
+                   note: "该交易日分时暂不可用（数据源未安装或连接失败）" };
   }
+  mk.panels.forEach((p, j) => { if (p === "t") applyPanel(j); });
+  updateTitleMeta();
 }
 
 /** 焦点面板句柄（chartbar 周期段/观察档/缩放作用于它） */
@@ -1840,11 +1980,13 @@ function applyPanel(i: number): void {
   mount?.parentElement?.classList.toggle("intra", isIntra);
   if (mount) mount.hidden = !isIntra;
   if (isIntra) {
-    if (!intras[i]) intras[i] = createIntraday(mount!);
-    const d = mk.minuteData;
-    // 盘前/采集未就绪：分时源给空数组，画时段网格并提示（与全景同一组件的空态）
-    if (d && !d.bars.length) intras[i]!.setMessage("今日分时数据尚未生成");
-    else intras[i]!.setData(d ? {
+    if (!intras[i]) intras[i] = createIntraday(mount!, { macd: true, kd: true });
+    // 指定交易日分时优先（右键「看当日分时」），否则就是今日分时
+    const d = mk.dayData ?? mk.minuteData;
+    if (mk.dayData?.note) intras[i]!.setMessage(mk.dayData.note);
+    else if (d && !d.bars.length) {
+      intras[i]!.setMessage(mk.dayData ? `${mk.dayData.date} 分时加载中…` : "今日分时数据尚未生成");
+    } else intras[i]!.setData(d ? {
       symbol: mk.cur.symbol, date: d.date, prev_close: d.prevClose, bars: d.bars,
     } : null);
     intras[i]!.resize();
@@ -1853,7 +1995,9 @@ function applyPanel(i: number): void {
   if (panelKey[i]?.endsWith("|t")) requestAnimationFrame(() => kl.resize());
   kl.setPeriod(p);                             // 季线走自然季聚合，独立周期标签
   // 分时主图固定为均价线（MA/趋势通道对每分钟假 K 线无意义），其余周期走默认预设
-  kl.setMain(mk.mainInds);
+  // 涨跌线段画在 updown 指标里：开关开着就必挂，避免指标面板 / 方案切换把它挤掉后
+  // 出现「开关是开的、图上却没线」；关掉时保留指标也行，draw 里会直接跳过。
+  kl.setMain(isUdGraphOn() ? [...new Set<MainKey>([...mk.mainInds, "updown"])] : mk.mainInds);
   kl.setSub(SUB_OK[currentLayout()]?.[i] ? mk.subInds : []);
   kl.setLines(mk.lineFib, mk.lineSR, mk.lineWave, mk.lineBox, mk.linePat);
   // 同标的同周期的重灌（盘中 12s 轮询）保留视图窗口，换标的/切周期才回到最新；
@@ -1869,12 +2013,12 @@ function applyPanel(i: number): void {
     : market === "sz" ? /^(000|001|002|003|300|301)/.test(code)
     : market === "bj" && /^(4|8|92)/.test(code);
   // 训练模式：建仓后按刻度生成加/减信号（未训练时为空，自动清掉标记）
-  kl.setTrainMarks(trainMarks(), trainAnchor());
+  kl.setTrainMarks(trainMarks(), trainAnchor(), trainLevels());
   // 训练时末根居中（右侧空出半个画面），退出训练恢复贴右留白
   kl.setCenterLatest(trainingActive());
   kl.setData(barsFor(p), keep, stock ? (estimateFloatShares(mk.bars) ?? estimateFloatShares(mk.quote ? [mk.quote] : [])) : null,
-    p === "d" ? mk.cur.trendFocus?.date : undefined, mk.cur.symbol);
-  if (p === "d") delete mk.cur.trendFocus;
+    p === "d" ? (mk.focusDate ?? mk.cur.trendFocus?.date) : undefined, mk.cur.symbol);
+  if (p === "d") { delete mk.cur.trendFocus; if (mk.focusDate) mk.focusDate = null; }
   kl.drawLegend(SUB_OK[currentLayout()]?.[i] ? [...mk.mainInds] : mk.mainInds);
 }
 
@@ -1942,6 +2086,10 @@ function updateTitleMeta(): void {
   const el = document.getElementById("m-title-meta");
   if (!el) return;
   const p = mk.panels[mk.active] ?? "d";
+  if (p === "t" && mk.dayData) {                 // 指定交易日分时：标题直接给日期
+    el.textContent = `${P_META[p]} · ${mk.dayData.date}`;
+    return;
+  }
   // 周期数据由面板 setDataLoader 异步灌入，优先取图表实际最后一根（周/月/季的日期才是真周期末）
   let list: { date?: string }[] = [];
   try { list = (kls[mk.active]?.chart.getDataList() ?? []) as { date?: string }[]; } catch { /* 图表未就绪 */ }
@@ -1992,7 +2140,16 @@ function syncPeriodSeg(p: PKey): void {
 
 /** 切某面板周期（面板头 / chartbar 段共用；分时/60分先按需拉数据再渲染） */
 function setPanelPeriod(i: number, p: PKey): void {
+  // 再点一次「分时」：从指定交易日回到今日分时
+  if (mk.panels[i] === p && p === "t" && mk.dayData) {
+    mk.dayData = null;
+    applyPanel(i);
+    updateTitleMeta();
+    syncPeriodSeg(p);
+    return;
+  }
   if (mk.panels[i] === p) { syncPeriodSeg(p); return; }
+  if (p !== "t") mk.dayData = null;             // 离开分时：指定日缓存作废，回来就是今日
   // 训练模式只练日/周/月/季；分时/分钟是实时行情，切进去等于提前看到未来
   if (trainingActive() && (p === "t" || p === "60" || p === "120")) {
     toast("训练模式只支持日 / 周 / 月 / 季 K");
@@ -2447,7 +2604,7 @@ export function bindTrend(card: HTMLElement, symbol: string, mode: string): void
 /** 涨跌统计卡：10% 有效波段统计 + 首 / 上 / 下 / 尾段联动主图（只走有效段） */
 function udCardBody(): string {
   // 图形显示开关：控制主图是否画波段线段与幅度标签（含 8%~10% 灰色段），偏好本地记忆
-  const graphOn = localStorage.getItem("yc_ud_graph") === "1";   // 默认关：打开才画线段与幅度
+  const graphOn = isUdGraphOn();   // 开关态直接取绘制用的同一个标志，标的是唯一的真
   const opt = `<div class="ud-opt"><span>图形显示</span>` +
     `<button class="udsw${graphOn ? " on" : ""}" data-ud-graph role="switch" aria-checked="${graphOn}" ` +
     `title="在主图上画出 ≥8% 的涨跌线段并标注幅度（8%~10% 灰色）"><i></i></button>` +
@@ -2467,12 +2624,54 @@ function udCardBody(): string {
       `<span class="num">${esc(snap.dates[seg.from] || "")} → ${esc(snap.dates[seg.to] || "")}</span>` +
       `<b class="num">${seg.pct > 0 ? "+" : ""}${seg.pct.toFixed(1)}%</b></div>`
     : `<div class="ud-cur none"><span>首段 / 上一段 / 下一段 / 尾段联动 K 线定位</span></div>`;
-  return `<div class="udw">` + opt +
+  /* 跌幅极值 + 跌幅区间占比：样本 = 全部下跌段（有效下跌 + 8%~10% 灰段），
+     回答「历史上跌到 10/20/30/40% 各占多大比例」，尾部即小概率区间 */
+  const dn = snap.maxDn;
+  const up = snap.maxUp;
+  const meta = snap.range.from
+    ? `<div class="ud-meta num" title="当前周期可用日线区间与根数（涨跌幅一律按不复权价计算）">` +
+      `${esc(snap.range.from)} 起 · ${snap.range.bars} 根 · 不复权 · 上涨段 ${snap.stats.segs.filter((s) => s.dir === 1).length} 次 / 下跌段 ${snap.ddN} 次</div>`
+    : "";
+  const extreme =
+    (up
+      ? `<div class="ud-cur up" title="全部上涨段中最猛的一段（谷 → 峰）">` +
+        `<b>涨幅极值</b><span class="num">${esc(up.from)} → ${esc(up.to)}</span>` +
+        `<b class="num">+${up.pct.toFixed(1)}%</b></div>`
+      : "") +
+    (dn
+      ? `<div class="ud-cur down" title="全部下跌段中最深的一段（峰 → 谷）">` +
+        `<b>跌幅极值</b><span class="num">${esc(dn.from)} → ${esc(dn.to)}</span>` +
+        `<b class="num">${dn.pct.toFixed(1)}%</b></div>`
+      : "");
+  const dist = snap.ddN
+    ? `<div class="ud-dds"><div class="ud-dh"><span>跌幅区间占比</span>` +
+      `<i class="num">累计 · 样本 ${snap.ddN} 段</i></div>` +
+      snap.ddShare.map((b) =>
+        `<div class="ud-dd" title="历史下跌段中跌幅 ≥${b.t}% 的有 ${b.n} 段">` +
+        `<span>≥${b.t}%</span><b class="num">${b.share.toFixed(1)}%</b>` +
+        `<i class="num">${b.n} 段</i></div>`).join("") + `</div>`
+    : "";
+  /* 分档详情（默认收起）：10~20 / 20~30 / … / ≥80，上涨与下跌各自次数与占比，
+     极值分布一眼看清哪一档是「小概率」 */
+  const upN = snap.stats.segs.filter((s) => s.dir === 1).length;
+  const bandRow = (b: UdSnap["bands"][number], i: number, arr: UdSnap["bands"]): string => {
+    const hi = arr[i + 1]?.t;
+    const label = b.t === 0 ? "&lt;10%" : hi == null ? `≥${b.t}%` : `${b.t}~${hi}%`;
+    return `<tr><td class="ud-bt">${label}</td>` +
+      `<td class="num up">${b.up}</td><td class="num">${b.upShare.toFixed(1)}%</td>` +
+      `<td class="num down">${b.down}</td><td class="num">${b.downShare.toFixed(1)}%</td></tr>`;
+  };
+  const detail = `<details class="ud-det"><summary>分布详情 · 10%~80% 分档` +
+    `<i class="num">涨 ${upN} 段 / 跌 ${snap.ddN} 段</i></summary>` +
+    `<table><thead><tr><th>幅度</th><th>上涨</th><th>占比</th><th>下跌</th><th>占比</th></tr></thead>` +
+    `<tbody>${snap.bands.map(bandRow).join("")}</tbody></table>` +
+    `<p class="ud-det-note">样本为当前周期全部波段（含 8%~10% 灰段）；占比 = 该档次数 ÷ 同方向全部段数。</p></details>`;
+  return `<div class="udw">` + opt + meta +
     `<div class="ud-grid">` +
       `<div><span>有效上涨</span><b class="up num">${st.upN} 次</b><i class="num">均 ${pct(st.upAvg, st.upN)}</i></div>` +
       `<div><span>有效下跌</span><b class="down num">${st.downN} 次</b><i class="num">均 ${pct(st.downAvg, st.downN)}</i></div>` +
       `<div><span>上涨占比</span><b class="num">${total ? `${st.upPct.toFixed(1)}%` : "—"}</b><i class="num">共 ${total} 段</i></div>` +
-    `</div>` +
+    `</div>` + extreme + dist + detail +
     `<div class="ud-nav">` +
       `<button data-ud="first" title="第一段有效波段">首段</button>` +
       `<button data-ud="prev" title="上一段有效波段">上一段</button>` +
@@ -2485,6 +2684,7 @@ function udCardBody(): string {
 /** 重绘涨跌统计卡（不重建右列，保留滚动位置；事件挂在 .fbody 上不受 innerHTML 影响） */
 function refreshUdCard(): void {
   if (rightTab !== "market") return;
+  if (mk.cur) ensureStatsBars(mk.cur.symbol);          // 统计口径固定不复权
   const card = document.querySelector<HTMLElement>('#rightcol .rcard[data-cid="updown"]');
   const body = card?.querySelector<HTMLElement>(".fbody");
   if (body && card?.isConnected && mk.cur) body.innerHTML = udCardBody();
@@ -2495,7 +2695,7 @@ function bindUdCard(card: HTMLElement): void {
   if (!body) return;
   body.addEventListener("click", (e) => {
     if ((e.target as HTMLElement).closest("[data-ud-graph]")) {
-      const on = localStorage.getItem("yc_ud_graph") !== "1";   // 目标态：开 ↔ 关
+      const on = !isUdGraphOn();   // 目标态：开 ↔ 关
       localStorage.setItem("yc_ud_graph", on ? "1" : "0");
       setUdGraph(on);
       if (on && !mk.mainInds.includes("updown")) {

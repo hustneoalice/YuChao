@@ -300,6 +300,12 @@ body.mobile.in-search .shell{margin-top:env(safe-area-inset-top);
 .chartbar .sp{flex:1}
 .barsep{width:1px;height:14px;background:var(--border);margin:0 2px}
 .chartbar .seg button{padding:3px 9px;font-size:11.5px}
+/* 复权口径下拉：前复权 / 不复权 / 后复权 三档，比三个按钮省地方，手机工具栏也放得下 */
+.chartbar .fq-sel{flex:none;height:24px;min-height:24px;padding:0 3px 0 7px;border-radius:7px;
+  font-size:11.5px;line-height:1;color:var(--text);background:var(--panel-2);
+  border:1px solid var(--border);cursor:pointer}
+.chartbar .fq-sel:hover{border-color:var(--axis)}
+.chartbar .fq-sel:focus{outline:none;border-color:var(--accent)}
 /* 工具栏按钮统一不换行：文字按钮（框选）在窄屏也不会被挤成竖排 */
 .chartbar .cbtn{white-space:nowrap;flex:none;width:auto;min-width:24px;padding:0 7px;
   border:1px solid var(--border);background:var(--panel);color:var(--dim)}
@@ -772,10 +778,17 @@ body.mobile .rcard .cbar{opacity:1}
 .klp.intra > .kl-nav{display:none}
 .klp-intra{position:relative;flex:1;min-height:0}
 .klp-intra[hidden]{display:none!important}
-.pan-kl .legend{position:absolute;top:6px;left:8px;z-index:5;justify-content:flex-start;
-  flex-wrap:wrap;gap:5px 8px;font-size:10px;pointer-events:none;
-  background:color-mix(in srgb,var(--panel) 74%,transparent);padding:2px 7px;border-radius:7px;
-  max-width:calc(100% - 16px)}
+/* 指标图例独立成行：放在绘图区之外（面板顶部），任何尺寸下都不覆盖 K 线 */
+.legend.kl-legend{position:static;z-index:auto;flex:none;pointer-events:none;
+  justify-content:flex-start;flex-wrap:wrap;gap:4px 8px;font-size:10px;
+  background:color-mix(in srgb,var(--panel) 74%,transparent);
+  padding:3px 8px;border-bottom:1px solid var(--border-soft);max-width:100%;
+  margin-bottom:8px}   /* 图例与蜡烛之间留出明显空白，不贴顶 */
+/* DKX 快/慢线图例放在最左侧，数值紧随线名；右侧竖线 + 留白与均线组隔开 */
+.legend.kl-legend .kl-dkx{margin-right:12px;padding-right:12px;border-right:1px solid var(--border)}
+.legend.kl-legend .kl-val{font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;font-size:inherit}
+/* 同一组内 快线数值 与 慢线色块 之间再留一点，避免两对数值挤在一起 */
+.legend.kl-legend .kl-dkx i:nth-of-type(2){margin-left:6px}
 .sh-stats{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-left:auto;font-size:11px;color:var(--dim);white-space:nowrap}
 .sh-stats .srow{display:grid;grid-template-columns:repeat(6,auto);gap:5px 18px}
 .sh-stats .srow:last-child:nth-child(2){grid-template-columns:repeat(3,auto)}
@@ -912,6 +925,8 @@ body.mobile .rcard .cbar{opacity:1}
 .vpop-lb{flex:none;width:26px;font-family:var(--mono);font-size:10.5px;
   letter-spacing:.06em;color:var(--dim)}
 .vpop-row.off .vpop-sw{opacity:.25}
+/* MACD 显隐行：标签后留白，开关靠右（与成交量行同一高度） */
+.vpop-row .sp{flex:1}
 .vpop-row.off .vpop-lb,.vpop-row.off .vstep{opacity:.38}
 
 /* 步进器：− [值] ＋ 合为一个控件，比原生 number 微调箭头大得多、也好点 */
@@ -1063,10 +1078,7 @@ body.mobile .vpop.colgear-pop{width:min(272px,calc(100vw - 16px))}
 .im-none{padding:18px 10px;text-align:center;font-size:11px;color:var(--faint)}
 .kl-more .im-foot{flex:none;padding:6px 10px;border-top:1px solid var(--border-soft);
   font-size:10px;color:var(--faint)}
-/* 指标图例与齿轮同一行，右移到齿轮组左侧，避免相互压住 */
-.kl-stage .legend{position:absolute;top:10px;right:140px;z-index:6;pointer-events:none;
-  justify-content:flex-end;background:color-mix(in srgb,var(--panel) 72%,transparent);
-  padding:3px 9px;border-radius:8px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+/* 指标图例已移到面板顶部独立一行（见 .legend.kl-legend），不再浮在图表右上角 */
 .kl-ipanel[hidden]{display:none!important}
 /* 浮层分区：标题在上、内容在下（设计规范 indsec 同款），不再用左侧标签列留白 */
 #kl-ipanel .ipsec{margin-top:10px}
@@ -1341,6 +1353,37 @@ body.mobile .kl-tip .grp{flex-wrap:wrap;gap:2px 9px}
 .ud-cur.none span{color:var(--faint);text-align:center}
 .ud-empty{padding:14px 0;text-align:center;font-size:11.5px;color:var(--dim);line-height:1.7}
 .ud-empty span{font-size:10.5px;color:var(--faint)}
+.ud-meta{font-size:10px;color:var(--faint);font-family:var(--mono);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.ud-dds{display:flex;flex-direction:column;gap:4px;padding:7px 8px;border-radius:5px;
+  background:var(--panel-2)}
+.ud-dh{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:10.5px;color:var(--dim)}
+.ud-dh i{font-style:normal;font-size:10px;color:var(--faint);font-family:var(--mono)}
+.ud-dd{display:grid;grid-template-columns:36px 58px 1fr;align-items:center;gap:8px;
+  font-size:10.5px;color:var(--dim)}
+.ud-dd b{font-family:var(--mono);font-weight:600;color:var(--text);text-align:right;
+  font-variant-numeric:tabular-nums}
+.ud-dd i{font-style:normal;font-size:10px;color:var(--faint);font-family:var(--mono);
+  text-align:right}
+
+/* 涨跌分档详情（默认收起）：10~20 / … / ≥80，涨跌各自次数与占比 */
+.ud-det{padding:6px 8px;border-radius:5px;background:var(--panel-2)}
+.ud-det summary{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:10.5px;color:var(--dim);cursor:pointer;list-style:none}
+.ud-det summary::-webkit-details-marker{display:none}
+.ud-det summary::before{content:"▸";font-size:9px;color:var(--faint);margin-right:1px}
+.ud-det[open] summary::before{content:"▾"}
+.ud-det summary i{font-style:normal;font-size:10px;color:var(--faint);font-family:var(--mono);margin-left:auto}
+.ud-det table{width:100%;margin-top:6px;border-collapse:collapse;font-size:10.5px}
+.ud-det th{font-weight:500;color:var(--faint);font-size:9.5px;text-align:right;padding:2px 0}
+.ud-det th:first-child{text-align:left}
+.ud-det td{padding:2px 0;color:var(--dim);text-align:right;font-family:var(--mono);
+  font-variant-numeric:tabular-nums;border-top:1px solid var(--border-soft)}
+.ud-det td.ud-bt{text-align:left;font-family:inherit;color:var(--text)}
+.ud-det td.up{color:var(--up)}
+.ud-det td.down{color:var(--down)}
+.ud-det-note{margin:6px 0 0;font-size:9.5px;line-height:1.5;color:var(--faint)}
 
 /* ── K线下方资讯/研报面板 ──
    高度由底部手柄拖拽控制（改的是这一块，图表 flex:1 自动吃掉剩余空间），
@@ -1660,6 +1703,7 @@ body.mobile .chartbar > #kl-period,
 body.mobile .chartbar > #kl-ind-btn,
 body.mobile .chartbar > #kl-train,
 body.mobile .chartbar > #btn-back:not([hidden]){display:flex}
+body.mobile .chartbar > #kl-adjust{display:block;height:26px;min-height:26px;font-size:11.5px;padding:0 1px 0 6px}
 body.mobile .chartbar .barsep{display:none}
 body.mobile #kl-period{flex:none}
 body.mobile #kl-period button{min-height:26px;padding:0 8px;font-size:11.5px}
@@ -1791,13 +1835,12 @@ body.mobile .chartbar{overflow-x:auto;scrollbar-width:none;
 /* 手机：常显指标两行隐藏（竖排空间宝贵，走工具栏★常用 + 方案浮层） */
 body.mobile .kl-ipanel.ip-inline{display:none}
 body.mobile .chartbar::-webkit-scrollbar{display:none}
-/* 手机：主图图例（均线 / 短线趋势 / 中线趋势）保留，压到左上角小字并允许换行，
-   右侧留出价格轴宽度，避免遮住 K 线主体 */
-body.mobile .kl-stage .legend{display:flex;top:3px;left:8px;right:auto;gap:2px 8px;font-size:9.5px;
-  line-height:1.45;max-width:calc(100% - 84px);flex-wrap:wrap;justify-content:flex-start;text-align:left}
-body.mobile .kl-stage .legend i{width:7px;height:2px}
-body.mobile .klp>.legend,body.mobile .cp-body>.legend,body.mobile .klp-main>.legend{display:flex!important;
-  flex-wrap:wrap;gap:2px 8px;font-size:9.5px;line-height:1.45;max-width:100%}
+/* 手机：图例仍是绘图区外的一行，字号收紧并允许换行，不压 K 线 */
+body.mobile .legend.kl-legend{display:flex;gap:4px 8px;font-size:9.5px;
+  line-height:1.45;max-width:100%;flex-wrap:wrap;justify-content:flex-start;text-align:left;
+  margin-bottom:8px}
+body.mobile .legend.kl-legend .kl-dkx{margin-right:8px;padding-right:8px}
+body.mobile .legend.kl-legend i{width:7px;height:2px}
 body.mobile .kl-nav{height:48px;margin-top:0}
 /* 手机：轨道视觉仍是 10px 细条，但触控热区加高到 32px（原来 16px 手指很难拖） */
 body.mobile .kl-nav-ruler{left:84px;right:84px;height:12px}
@@ -2217,6 +2260,7 @@ body.mobile .sd-grid{grid-template-columns:1fr 1fr}
 /* 整页滚动时子项不许被压扁（否则状态行/口径会被挤到下一行上重叠） */
 #page-corepicks>*{flex-shrink:0}
 #page-corepicks .tp-table{flex:none;max-height:46vh}
+#page-corepicks #cp-daily{max-height:240px}
 #page-corepicks .tp-help>div,#page-corepicks .tp-help .tblwrap{margin:0 0 10px}
 #page-corepicks .tp-help .seg{margin:0 0 8px}
 #page-corepicks .tblwrap{max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
@@ -2623,6 +2667,25 @@ body.llm-on .qa-inline:hover{background:color-mix(in srgb,var(--down) 15%,transp
 .kt-box-arch{width:min(460px,100%)}
 .kt-box-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .kt-box-h b{font-size:12.5px}
+/* 买入 / 卖出：面板只留两个按钮，表单在弹框里 */
+.kt-act{display:flex;gap:6px}
+.kt-actbtn{flex:1;padding:7px 10px;border-radius:7px;border:1px solid var(--border);
+  background:var(--panel-2);color:var(--text);font-size:11.5px;font-weight:600;cursor:pointer;
+  transition:border-color .15s,color .15s,background .15s}
+.kt-actbtn.buy{color:var(--down)}
+.kt-actbtn.sell{color:var(--up)}
+.kt-actbtn:hover{border-color:var(--accent);background:var(--accent-soft)}
+.kt-trade{z-index:86}
+.kt-trade[hidden],.kt-trade-box [hidden]{display:none}
+.kt-trade-box{width:min(360px,100%)}
+.kt-trade-d{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.kt-trade-x{width:26px;height:26px;flex:none;border:0;border-radius:7px;background:none;
+  color:var(--faint);cursor:pointer;font-size:12px;line-height:1}
+.kt-trade-x:hover{background:var(--panel-2);color:var(--text)}
+.kt-trade-hint{min-height:14px;margin-bottom:3px;font-size:10.5px;color:var(--faint)}
+.kt-input{width:100%;margin-top:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--border);
+  background:var(--panel-2);color:var(--text);font-size:12px;outline:none}
+.kt-input:focus{border-color:var(--accent)}
 .kt-arch-list{display:flex;flex-direction:column;gap:8px}
 .kt-arch{padding:8px 9px;border:1px solid var(--border-soft);border-radius:9px;background:var(--panel-2)}
 .kt-arch-t{display:flex;align-items:baseline;gap:6px}
@@ -2818,9 +2881,10 @@ body.mobile .kt-list{max-height:88px}
 .kt-addhint .kt-ah-v b{color:var(--accent);font-weight:700}
 .kt-addhint .kt-ah-s{font-size:10px;font-weight:400;color:var(--dim)}
 
-/* 训练模式 · 初始资金 / 仓位（数量按此自动算）与账户盈亏 */
-.kt-funds{display:flex;gap:5px}
-.kt-funds label{flex:1;min-width:0;display:flex;align-items:center;gap:5px;font-size:10px;color:var(--faint)}
+/* 训练模式 · 初始资金 / 建仓 / 加仓（数量按此自动算）与账户盈亏 */
+.kt-funds{display:flex;flex-wrap:wrap;gap:5px}
+.kt-funds label{flex:1 1 calc(50% - 3px);min-width:0;display:flex;align-items:center;gap:5px;font-size:10px;color:var(--faint)}
+.kt-funds label:first-child{flex-basis:100%}
 .kt-funds label>span{flex:none;white-space:nowrap}
 .kt-funds input{flex:1;width:auto;min-width:0;height:25px;padding:0 6px;border-radius:6px;
   border:1px solid var(--border);background:var(--panel-2);color:var(--text);font:inherit;
@@ -2850,13 +2914,37 @@ body.mobile .kt-list{max-height:88px}
 #page-etfupdown .etf-layout{flex:1;min-height:0;display:grid;grid-template-columns:296px minmax(0,1fr);gap:10px}
 #page-etfupdown .etf-quant{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
 #page-etfupdown .etf-main{min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
-#page-etfupdown .etf-tabs{flex:none;display:flex;gap:4px;border-bottom:1px solid var(--border);padding:0 2px}
+#page-etfupdown .etf-tabbar{flex:none;display:flex;align-items:flex-end;gap:8px;border-bottom:1px solid var(--border);min-width:0}
+#page-etfupdown .etf-tabs{flex:1 1 auto;min-width:0;display:flex;gap:4px;padding:0 2px;overflow-x:auto;scrollbar-width:none}
+#page-etfupdown .etf-tabs::-webkit-scrollbar{display:none}
+/* 右侧 DKX 金叉分类：按金叉新鲜度切档，只过滤右侧明细表 */
+#page-etfupdown .etf-dkx{flex:none;display:flex;align-items:center;gap:3px;padding:0 2px 4px;max-width:58%;overflow-x:auto;scrollbar-width:none}
+#page-etfupdown .etf-dkx::-webkit-scrollbar{display:none}
+.etf-dkx-lb{flex:none;font-size:10px;color:var(--faint);white-space:nowrap;margin-right:1px}
+.etf-dkxbtn{appearance:none;flex:none;border:1px solid var(--border);background:var(--panel);color:var(--dim);
+  font:inherit;font-size:10.5px;font-weight:600;line-height:1.4;padding:2px 7px;border-radius:999px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.etf-dkxbtn em{font-style:normal;font-size:9.5px;color:var(--faint);font-family:var(--mono);font-variant-numeric:tabular-nums}
+.etf-dkxbtn:hover{color:var(--text);background:var(--panel-2)}
+.etf-dkxbtn.on{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-soft)}
+.etf-dkxbtn.on em{color:var(--accent)}
+/* 二级信号过滤：右对齐、多选，与一级分类叠加生效 */
+#page-etfupdown .etf-sigbar{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:3px 2px 0;overflow-x:auto;scrollbar-width:none}
+#page-etfupdown .etf-sigbar::-webkit-scrollbar{display:none}
 .etf-tab{appearance:none;border:1px solid transparent;border-bottom:0;background:transparent;color:var(--dim);font:inherit;font-size:12px;font-weight:600;padding:6px 12px;border-radius:8px 8px 0 0;cursor:pointer;display:inline-flex;align-items:center;gap:5px;line-height:1.4}
 .etf-tab em{font-style:normal;font-size:10px;color:var(--faint);font-family:var(--mono);background:var(--panel-2);border-radius:999px;padding:0 5px;line-height:15px;font-variant-numeric:tabular-nums}
 .etf-tab:hover{color:var(--text);background:var(--panel-2)}
 .etf-tab.on{color:var(--accent);background:var(--panel);border-color:var(--border);border-bottom:1px solid var(--panel);margin-bottom:-1px}
 .etf-tab.on em{color:var(--accent);background:var(--accent-soft,var(--panel-2))}
 .etf-qcard{flex:none;border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:10px 11px}
+
+/* 成交额单元格：悬停出明细浮层（原生 title 慢且会被表格滚动容器裁掉） */
+.etf-flow{display:inline-block;cursor:help;border-bottom:1px dotted var(--faint)}
+.etf-tip{position:fixed;left:0;top:0;z-index:9999;max-width:300px;padding:8px 10px;border-radius:8px;
+  border:1px solid var(--border);background:var(--panel);color:var(--text);white-space:pre-line;
+  font-family:var(--mono);font-size:11px;line-height:1.7;box-shadow:0 10px 28px rgba(0,0,0,.5);
+  opacity:0;transition:opacity .1s;pointer-events:none}
+.etf-tip.on{opacity:1}
 .etf-qh{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
 .etf-qh b{font-size:12px;font-weight:650;color:var(--text)}
 .etf-qh span{margin-left:auto;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
@@ -2883,12 +2971,56 @@ ul.etf-tops:first-child{border-top:0;padding-top:0;margin-top:0}
 .etf-badge.up{background:var(--up-soft);color:var(--up)}
 .etf-badge.down{background:var(--down-soft);color:var(--down)}
 .etf-badge.wait,.etf-badge.none{background:var(--panel-2);color:var(--faint)}
+.etf-badge.right{background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent);padding:0 5px}
 .tp-table td .etf-badge+.muted{display:block;font-size:10px;margin-top:2px}
 .tp-table td .etf-keep{color:var(--accent)}
 body.mobile #page-etfupdown .etf-layout{display:flex;flex-direction:column;overflow:auto}
+body.mobile #page-etfupdown .etf-tabbar{flex-wrap:wrap;gap:4px}
+body.mobile #page-etfupdown .etf-tabs{flex:1 0 100%}
+body.mobile #page-etfupdown .etf-dkx{max-width:100%;width:100%;padding-bottom:3px}
 body.mobile #page-etfupdown .etf-quant{flex:none;min-height:auto;overflow:visible}
 body.mobile #page-etfupdown .etf-main{flex:none;min-height:auto;order:-1}
 body.mobile #page-etfupdown .etf-main .tp-table{flex:none;max-height:60vh}
+
+/* ── 策略回测页（page-bt）：指标卡 + SVG 资金曲线 + 三张明细表 ── */
+.bt-wrap{display:flex;flex-direction:column;gap:12px;padding:0 2px 18px;flex:1;min-height:0;overflow:auto}
+.bt-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px}
+.bt-k{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--border);
+  border-radius:10px;background:var(--panel)}
+.bt-k span{font-size:11px;color:var(--faint)}
+.bt-k b{font-size:19px;font-weight:650;line-height:1.15;font-variant-numeric:tabular-nums}
+.bt-k b i{font-style:normal}
+.bt-k em{font-size:10.5px;color:var(--faint);font-style:normal;line-height:1.35}
+.bt-k.warn b{color:var(--warn)}
+.bt-panel{border:1px solid var(--border);border-radius:10px;background:var(--panel);overflow:hidden}
+.bt-panel-h{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border)}
+.bt-panel-h b{font-size:12.5px}
+.bt-legend{margin-left:auto;font-size:10.5px;color:var(--faint);text-align:right}
+.bt-curve{padding:6px 8px 2px}
+.bt-svg{width:100%;height:auto;display:block}
+.bt-grid{stroke:var(--border);stroke-width:1;stroke-dasharray:2 4;opacity:.75}
+.bt-cap{stroke:var(--faint);stroke-width:1;stroke-dasharray:5 4;opacity:.7}
+.bt-txt{font-size:10px;fill:var(--faint);font-family:var(--mono)}
+.bt-kind{display:inline-block;padding:1px 6px;border-radius:5px;font-size:10.5px;border:1px solid var(--border)}
+.bt-kind.k-open{color:var(--accent);border-color:var(--accent)}
+.bt-kind.k-buy{color:var(--up);border-color:currentColor}
+.bt-kind.k-cut{color:var(--down);border-color:currentColor}
+.bt-kind.k-close{color:var(--faint)}
+.bt-open{color:var(--warn)}
+.bt-empty{padding:28px;text-align:center;color:var(--faint);font-size:12px}
+/* 当前信号：命中阈值 / 还差几个点 */
+.bt-sig{display:flex;flex-direction:column;gap:6px;padding:9px 10px 10px}
+.bt-sigrow{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;
+  padding:7px 10px;border:1px solid var(--border);border-radius:9px;
+  background:var(--panel-2);font-size:12px;color:var(--dim)}
+.bt-sigrow.on{border-color:color-mix(in srgb,var(--accent) 58%,transparent);background:var(--accent-soft)}
+.bt-sigrow b{font-size:12.5px;color:var(--text);font-weight:600}
+.bt-sigrow .code{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.bt-sigrow .muted{color:var(--faint)}
+.bt-sigrow .lv{margin-left:auto;display:flex;flex-wrap:wrap;gap:10px}
+.bt-sigrow .lv i{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--dim)}
+body.mobile .bt-cards{grid-template-columns:repeat(auto-fill,minmax(138px,1fr))}
+body.mobile .bt-sigrow .lv{margin-left:0;width:100%}
 
 /* ── 个股监控（DKX 金叉 / MACD 背离） ── */
 .mon-panel{flex:1;min-height:0;display:flex;flex-direction:column;padding:0}

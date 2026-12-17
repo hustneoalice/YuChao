@@ -6,6 +6,7 @@ import { closeModals, openModal, toast } from "../ui";
 import { stockSearch } from "../searchbox";
 import { loadMonitorStrategies } from "./monitor-strategies";
 
+import { loadResonance } from "./resonance";
 import { initMonitorTasks, loadMonitorTasks } from "./monitor-tasks";
 
 let activeTab = "tasks";
@@ -16,6 +17,8 @@ function selectTab(tab: string): void {
     b.classList.toggle("on", selected);
     b.setAttribute("aria-selected", String(selected));
   });
+  document.getElementById("mon-resonance-panel")!.style.display = tab === "resonance" ? "flex" : "none";
+  if (tab === "resonance") void loadResonance();
   document.getElementById("mon-task-panel")!.style.display = tab === "tasks" ? "flex" : "none";
   document.getElementById("mon-stock-panel")!.style.display = tab === "stock" ? "flex" : "none";
   document.getElementById("mon-stock-actions")!.style.display = tab === "stock" ? "flex" : "none";
@@ -221,6 +224,7 @@ async function pushNow(): Promise<void> {
 
 export function loadMonitor(): void {
   if (activeTab === "tasks") void loadMonitorTasks();
+  else if (activeTab === "resonance") void loadResonance();
   else if (activeTab === "strategy") void loadMonitorStrategies();
   else void pullServer().then(() => scan(false));
 }
@@ -241,6 +245,7 @@ export function initMonitor(): void {
     const next = getState().user?.id;
     if (next === owner) return;
     owner = next;
+    if (activeTab === "resonance") void loadResonance();
     loadLocal();
     render();
     void pullServer().then(() => scan(true));

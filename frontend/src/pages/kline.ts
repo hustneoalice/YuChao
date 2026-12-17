@@ -21,7 +21,10 @@ import { drawReversalMark, qyjjSeries, type QyjjRow } from "../qyjj";
 import { mountAccumulationStyle, mountIndicatorStyles, readAccumulationStyle, readQyjjStyle } from "../indicator-styles";
 import { volumeAverageSeries } from "../volume-average";
 import { mountVolumeSettings, readVolumeSettings } from "../volume-settings";
+import { mountMacdSettings, readMacdSettings } from "../macd-settings";
+import { mountKdSettings } from "../kd-settings";
 import { mountMainCostSettings } from "../main-cost-settings";
+import { mountDkxSettings } from "../dkx-settings";
 import { applyMA, mountMASettings, visibleMARows } from "../ma-settings";
 import { biasLines, mountBiasSettings } from "../bias-settings";
 
@@ -34,12 +37,19 @@ const MIN_AVG_COLOR = "#2E6BD6";
 /* 涨跌统计卡联动：当前高亮段在 segs 中的下标；每个图表实例独立 */
 const udFocusMap = new WeakMap<Chart, number>();
 /* 涨跌统计图形开关（右侧卡片切换）：开=主图画 10% 波段线段 + 幅度标签，关=只留统计数字 */
-let udGraphOn = true;
+// 初值直接对齐本地偏好（默认关），避免首次渲染时开关态与图形不一致
+let udGraphOn = ((): boolean => {
+  try { return localStorage.getItem("yc_ud_graph") === "1"; } catch { return false; }
+})();
 export function setUdGraph(on: boolean): void { udGraphOn = on; }
+export function isUdGraphOn(): boolean { return udGraphOn; }
 /* 训练模式 K 线标记：建仓 / 加仓 / 减仓（按日期挂到当前周期的 K 线上，训练结束清空） */
 export interface TrainChartMark { date: string; kind: "build" | "add" | "cut" | "reset" | "flipUp" | "flipDown" | "rebound" | "reboundNeg"; text: string; price?: number; tag?: "buy" | "sell"; sub?: string }
 let trainMarks: TrainChartMark[] = [];
 let trainAnchor: number | null = null;
+/** 训练模式水平参考线：每轮建仓的建仓价 / 减仓线 + 现价（颜色按建仓轮次区分） */
+export interface TrainLevel { price: number; label: string; token: string; dash?: boolean; dim?: boolean }
+let trainLevels: TrainLevel[] = [];
 /* 趋势通道配色 · 四方案用户可选（本地 yc_trendpal，云同步键 trend_palette）：
    与 K 线红绿、MA 琥珀/蓝、BOLL 灰区隔，避免与主流机构撞色 */
 export const TRENDS: Record<string, { label: string; fast: string; slow: string; fr: number[]; sr: number[] }> = {
@@ -910,6 +920,24 @@ let registered = false;
 function ensureRegistered(): void {
   if (registered) return;
   registered = true;
+  // BOLL 三轨（主图 / 副图共用）：参数取 indicator.calcParams，默认 20 / 2
+  const calcBoll = (kLineDataList: unknown, indicator?: { calcParams?: { key?: string; value?: number }[] }) => {
+    const bars = kLineDataList as { close: number }[];
+    const params = { timePeriod: 20, stdDev: 2 };
+    indicator?.calcParams?.forEach((p) => {
+      if (p.key !== undefined) (params as Record<string, number>)[p.key] = p.value!;
+    });
+    const n = Math.max(2, Math.round(params.timePeriod)), k = params.stdDev;
+    let sum = 0, sq = 0;
+    return bars.map((bar, i) => {
+      sum += bar.close; sq += bar.close * bar.close;
+      if (i >= n) { sum -= bars[i - n].close; sq -= bars[i - n].close ** 2; }
+      if (i < n - 1) return { up: null, mid: null, dn: null };
+      const mean = sum / n;
+      const sd = Math.sqrt(Math.max(0, sq / n - mean * mean));
+      return { up: mean + k * sd, mid: mean, dn: mean - k * sd };
+    });
+  };
   // BOLL 自研（策影同款）：注册为 BOLLX 避开 v10 内置同名不可靠覆盖；显示名仍为 BOLL
   registerIndicator({
     name: "BOLLX",
@@ -919,46 +947,87 @@ function ensureRegistered(): void {
       { key: "timePeriod", value: 20 },
       { key: "stdDev", value: 2 },
     ],
-    calc: (kLineDataList, indicator) => {
-      const params = { timePeriod: 20, stdDev: 2 };
-      indicator?.calcParams?.forEach((p: { key?: string; value?: number }) => {
-        if (p.key !== undefined) (params as Record<string, number>)[p.key] = p.value!;
-      });
-      const n = Math.max(2, Math.round(params.timePeriod)), k = params.stdDev;
-      let sum = 0, sq = 0;
-      return kLineDataList.map((bar, i) => {
-        sum += bar.close; sq += bar.close * bar.close;
-        if (i >= n) { sum -= kLineDataList[i - n].close; sq -= kLineDataList[i - n].close ** 2; }
-        if (i < n - 1) return { up: null, mid: null, dn: null };
-        const mean = sum / n;
-        const sd = Math.sqrt(Math.max(0, sq / n - mean * mean));
-        return { up: mean + k * sd, mid: mean, dn: mean - k * sd };
-      });
-    },
+    calc: calcBoll as never,
     figures: [
       // 三轨固定色：上红 / 中蓝 / 下绿（红绿用 K 线口径，避免页面里多套红绿）
       { key: "up", title: "UP", type: "line", styles: () => ({ color: chartUp(), style: "dashed", lineWidth: 1 }) },
       { key: "mid", title: "MID", type: "line", styles: () => ({ color: "#4C8DFF", style: "dashed", lineWidth: 1 }) },
       { key: "dn", title: "DN", type: "line", styles: () => ({ color: chartDown(), style: "dashed", lineWidth: 1 }) },
     ],
-    draw: (params: { ctx?: CanvasRenderingContext2D; chart?: Chart; indicator?: { result?: unknown[] } }) => {
-      const { ctx, chart, indicator } = params;
-      const data = (indicator?.result || []) as ({ up: number | null; dn: number | null } | null)[];
-      if (!ctx || !chart || data.length === 0) return false;
-      const barSpace = chart.getBarSpace?.() || { bar: 8 };
-      const barWidth = Math.max(2, (barSpace.bar || 8) - 1);
-      ctx.fillStyle = "rgba(142,142,147,.07)";   // 上下轨间中性淡填充，不抢 K 线
-      data.forEach((item, i) => {
-        if (!item || item.up == null || item.dn == null) return;
-        const xPixel = chart.convertToPixel({ dataIndex: i, value: 0 }) as { x?: number };
-        const upPixel = chart.convertToPixel({ dataIndex: i, value: item.up }) as { y?: number };
-        const dnPixel = chart.convertToPixel({ dataIndex: i, value: item.dn }) as { y?: number };
-        if (xPixel.x == null || upPixel.y == null || dnPixel.y == null) return;
-        const h = Math.abs(upPixel.y - dnPixel.y);
-        if (h < 0.5) return;
-        ctx.fillRect(xPixel.x - barWidth / 2, Math.min(upPixel.y, dnPixel.y), barWidth, h);
+  });
+  // BOLL 副图版：副图里重画一遍 K 线，蜡烛与三条轨道叠加看；
+  // 不做带内填充（会糊住蜡烛），轨道也改成细虚线。
+  registerIndicator({
+    name: "BOLLX_SUB",
+    shortName: "BOLL",
+    precision: 2,
+    calcParams: [
+      { key: "timePeriod", value: 20 },
+      { key: "stdDev", value: 2 },
+    ],
+    calc: ((kLineDataList: unknown, indicator?: unknown) => {
+      const bands = calcBoll(kLineDataList, indicator as never) as
+        ({ up: number | null; mid: number | null; dn: number | null })[];
+      return (kLineDataList as { high: number; low: number; open: number; close: number }[])
+        .map((b, i) => ({ ...bands[i], h: b.high, l: b.low, o: b.open, c: b.close }));
+    }) as never,
+    figures: [
+      { key: "up", title: "UP", type: "line", styles: () => ({ color: chartUp(), style: "dashed", lineWidth: 1 }) },
+      { key: "mid", title: "MID", type: "line", styles: () => ({ color: "#4C8DFF", style: "dashed", lineWidth: 1 }) },
+      { key: "dn", title: "DN", type: "line", styles: () => ({ color: chartDown(), style: "dashed", lineWidth: 1 }) },
+      // 这两条不画（draw 接管绘制），只为把纵轴范围撑到最高/最低价，避免影线被裁掉
+      { key: "h", title: "H", type: "line", styles: () => ({ color: "rgba(0,0,0,0)" }) },
+      { key: "l", title: "L", type: "line", styles: () => ({ color: "rgba(0,0,0,0)" }) },
+    ],
+    draw: ({ ctx, chart, xAxis, yAxis, indicator, bounding }) => {
+      const data = indicator.result as unknown as ({
+        up: number | null; mid: number | null; dn: number | null;
+        h: number; l: number; o: number; c: number;
+      } | null)[];
+      if (!ctx || !xAxis || !yAxis || !data.length) return true;
+      const range = chart.getVisibleRange();
+      const from = Math.max(0, Math.floor(range.from));
+      const to = Math.min(data.length - 1, Math.ceil(range.to));
+      const bw = Math.max(1, (chart.getBarSpace().bar || 8) - 2);
+      const upColor = chartUp(), dnColor = chartDown();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, bounding.width, bounding.height);
+      ctx.clip();
+      // 1) K 线：影线 + 实体，红涨绿跌与主图一致
+      for (let i = from; i <= to; i++) {
+        const r = data[i];
+        if (!r || !Number.isFinite(r.c)) continue;
+        const x = xAxis.convertToPixel(i);
+        const color = r.c >= r.o ? upColor : dnColor;
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, yAxis.convertToPixel(r.h));
+        ctx.lineTo(x, yAxis.convertToPixel(r.l));
+        ctx.stroke();
+        const y1 = yAxis.convertToPixel(r.o), y2 = yAxis.convertToPixel(r.c);
+        ctx.fillRect(x - bw / 2, Math.min(y1, y2), bw, Math.max(1, Math.abs(y2 - y1)));
+      }
+      // 2) 三轨：细虚线
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ([["up", upColor], ["mid", "#4C8DFF"], ["dn", dnColor]] as const).forEach(([key, color]) => {
+        ctx.beginPath();
+        let started = false;
+        for (let i = from; i <= to; i++) {
+          const v = data[i]?.[key];
+          if (typeof v !== "number" || !Number.isFinite(v)) { started = false; continue; }
+          const x = xAxis.convertToPixel(i), y = yAxis.convertToPixel(v);
+          if (started) ctx.lineTo(x, y);
+          else { ctx.moveTo(x, y); started = true; }
+        }
+        ctx.strokeStyle = color;
+        ctx.stroke();
       });
-      return false;   // 继续默认绘制 figures（三条虚线轨道）
+      ctx.restore();
+      return true;   // 绘制全部由这里接管
     },
   });
   // MACD 自研线条版：DIF/DEA 两条线 + MACD 值一条按正负着色的线。
@@ -971,6 +1040,9 @@ function ensureRegistered(): void {
     calc: (list, indicator) => {
       const bars = list as unknown as Bar[];   // 只读 close，无需完整 Bar 字段
       const [fast, slow, sig] = ((indicator?.calcParams as number[] | undefined) ?? [12, 26, 9]);
+      // extendData = 齿轮里 DIF / DEA 的显隐开关（顺序同两根线）；关掉只影响输出，柱照常算
+      const saved = readMacdSettings();
+      const visible = (indicator?.extendData as boolean[] | undefined) ?? [saved.dif, saved.dea];
       const ef = ema(bars, fast), es = ema(bars, slow);
       const dif = ef.map((v, i) => (v == null || es[i] == null ? null : v - es[i]!));
       // DEA = DIF 的 EMA(sig)：用首个 sig 个有效值做 SMA 种，再递推
@@ -989,7 +1061,8 @@ function ensureRegistered(): void {
         dea.push(prev);
       }
       return dif.map((v, i) => ({
-        dif: v, dea: dea[i],
+        dif: visible[0] === false ? null : v,
+        dea: visible[1] === false ? null : dea[i],
         macd: v == null || dea[i] == null ? null : 2 * (v - dea[i]!),
       }));
     },
@@ -1030,6 +1103,7 @@ function ensureRegistered(): void {
       });
       return false;   // 继续默认绘制 DIF/DEA 两条折线
     },
+    shouldUpdate: () => ({ calc: true, draw: true }),   // 齿轮改显隐后立即重算
   });
   // 九转序列（TD Sequential）：主图数字叠加。
   // Setup：收盘对 4 根前收盘，连续计数 1..9（相等双向归零，中途断掉整段作废）；
@@ -1552,11 +1626,14 @@ function ensureRegistered(): void {
       ctx.clip();
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
+      const placed: [number, number][] = [];        // 已画标签位置，窄段挤在一起时不重复标
       const drawOne = (s: UdSegment, focused: boolean): void => {
         if (Math.abs(s.pct) <= 8) return;            // 不足 8% 的噪声不画
         const color = s.valid ? (s.dir === 1 ? up : dn) : grey;
-        const x1 = xAxis.convertToPixel(s.from), y1 = yAxis.convertToPixel(s.fromPrice);
-        const x2 = xAxis.convertToPixel(s.to), y2 = yAxis.convertToPixel(s.toPrice);
+        // 同日反转段（from === to）横向让 3px，画成贴 K 线的竖线，避免和实体完全重合
+        const shift = s.from === s.to ? 3 : 0;
+        const x1 = xAxis.convertToPixel(s.from) + shift, y1 = yAxis.convertToPixel(s.fromPrice);
+        const x2 = xAxis.convertToPixel(s.to) + shift, y2 = yAxis.convertToPixel(s.toPrice);
         ctx.strokeStyle = color;
         ctx.beginPath();
         ctx.moveTo(x1, y1);
@@ -1580,11 +1657,21 @@ function ensureRegistered(): void {
           ctx.stroke();
         }
         // 幅度标签：贴在线段中点外侧（按线段角度偏移，不压住 K 线）
-        const w = Math.abs(x2 - x1);
-        if (w < 16) return;                          // 太窄会糊在一起
+        // 段比视口长（常见于正在进行中的最后一段）时，中点可能落在屏幕外，
+        // 这里把标签位置夹到视口内，避免出现「最后一段看不到跌幅」。
         const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-        const lx = (x1 + x2) / 2 - (dy / len) * 10;
-        const ly = (y1 + y2) / 2 + (dx / len) * 10;
+        const vis = chart.getVisibleRange?.() as { from: number; to: number } | undefined;
+        if (vis && vis.to > vis.from && (s.to < vis.from || s.from > vis.to)) return;   // 整段在视口外
+        let mid = (s.from + s.to) / 2;
+        if (vis && vis.to > vis.from) mid = Math.min(Math.max(mid, vis.from), vis.to);
+        const t = s.to === s.from ? 0.5 : (mid - s.from) / (s.to - s.from);
+        const cx = xAxis.convertToPixel(mid) + shift;
+        const cy = yAxis.convertToPixel(s.fromPrice + (s.toPrice - s.fromPrice) * t);
+        // 窄段（同日反转或只有一两根 K 线）不丢标签，只把偏移放大一点
+        const off = Math.abs(x2 - x1) < 16 ? 18 : 10;
+        const lx = cx - (dy / len) * off;
+        const ly = cy + (dx / len) * off;
+        if (!focused && placed.some(([px, py]) => Math.abs(px - lx) < 26 && Math.abs(py - ly) < 12)) return;
         const text = `${s.pct > 0 ? "+" : ""}${s.pct.toFixed(1)}%`;
         ctx.globalAlpha = 1;
         ctx.textAlign = "center";
@@ -1595,6 +1682,7 @@ function ensureRegistered(): void {
         ctx.strokeText(text, lx, ly);                // 底色描边，避免压在均线上看不清
         ctx.fillStyle = color;
         ctx.fillText(text, lx, ly);
+        placed.push([lx, ly]);
       };
       // 先画普通段，最后叠当前联动段，保证高亮不被覆盖
       stats.segs.forEach((s, i) => { if (i !== focus) drawOne(s, false); });
@@ -1624,45 +1712,72 @@ function ensureRegistered(): void {
       figures: [{ key: "atr", title: "ATR", type: "line", styles: () => ({ color: "#F2C94C" }) }],
     });
   } catch { /* 重复注册忽略 */ }
-  // DKX 多空线（klinecharts 未内置）：近 20 日收盘价按 20…1 加权平滑，再套 10 日均线
+  // DKX 多空线（klinecharts 未内置）：N 日加权收盘价再做 M1 日均线，慢线 MADKX 为 DKX 的 M2 日均线
+  // 参数默认 14 / 3 / 3，可在右上角齿轮里改；主图 / 副图各注册一个指标，计算共用这一份，只换绘制
+  type DkxRow = { dkx: number | null; madkx: number | null; date: string; gold: number | null; death: number | null };
+  const calcDkx = (
+    kLineDataList: unknown,
+    indicator?: { calcParams?: { key?: string; value?: number }[] },
+  ): DkxRow[] => {
+    const list = kLineDataList as { close: number; date?: string }[];
+    const cfg = { n: 14, m1: 3, m2: 3 };
+    indicator?.calcParams?.forEach((p) => {
+      if (p.key !== undefined) (cfg as Record<string, number>)[p.key] = p.value!;
+    });
+    const n = Math.max(2, Math.round(cfg.n));
+    const m1 = Math.max(1, Math.round(cfg.m1));
+    const m2 = Math.max(1, Math.round(cfg.m2));
+    const wsum = n * (n + 1) / 2;
+    /** 交叉标注用的日期：只留 MM/DD（年线级信息对短线无意义），分钟线补 HH:MM，控制宽度不压住 K 线 */
+    const fmt = (i: number): string => {
+      const raw = list[i].date || "";
+      if (!raw) return "";
+      const [day, time] = raw.split(" ");
+      const short = day.slice(5).replace(/-/g, "/");
+      return time ? `${short} ${time.slice(0, 5)}` : short;
+    };
+    // 1) 原始多空线：近 N 根收盘价按 N…1 加权
+    const raw: (number | null)[] = list.map((_, i) => {
+      if (i < n - 1) return null;
+      let acc = 0;
+      for (let j = 0; j < n; j++) acc += list[i - j].close * (n - j);
+      return acc / wsum;
+    });
+    // 2) DKX 快线：原始多空线的 M1 日均线
+    const dkx: (number | null)[] = raw.map((_, i) => {
+      if (i < n + m1 - 2) return null;
+      let acc = 0;
+      for (let j = 0; j < m1; j++) acc += raw[i - j]!;
+      return acc / m1;
+    });
+    // 3) MADKX 慢线：DKX 的 M2 日均线
+    const madStart = n + m1 + m2 - 3;
+    const madkx: (number | null)[] = dkx.map((_, i) => {
+      if (i < madStart) return null;
+      let acc = 0;
+      for (let j = 0; j < m2; j++) acc += dkx[i - j]!;
+      return acc / m2;
+    });
+    return list.map((_, i) => {
+      const cur = dkx[i], curM = madkx[i];
+      const prev = dkx[i - 1], prevM = madkx[i - 1];
+      const ready = cur != null && curM != null && prev != null && prevM != null;
+      const g = ready && prev <= prevM && cur > curM;      // 上穿=金叉
+      const dth = ready && prev >= prevM && cur < curM;    // 下穿=死叉
+      return { dkx: cur, madkx: curM, date: fmt(i), gold: g ? cur : null, death: dth ? cur : null };
+    });
+  };
   try {
     registerIndicator({
       name: "ZY_DKX",
       shortName: "DKX",
       precision: 2,
-      calc: (kLineDataList) => {
-        const list = kLineDataList as unknown as { close: number; date?: string }[];
-        const n = 20, wsum = n * (n + 1) / 2;
-        /** 交叉标注用的日期：只留 MM/DD（年线级信息对短线无意义），分钟线补 HH:MM，控制宽度不压住 K 线 */
-        const fmt = (i: number): string => {
-          const raw = list[i].date || "";
-          if (!raw) return "";
-          const [day, time] = raw.split(" ");
-          const short = day.slice(5).replace(/-/g, "/");
-          return time ? `${short} ${time.slice(0, 5)}` : short;
-        };
-        const dkx: (number | null)[] = list.map((_, i) => {
-          if (i < n - 1) return null;
-          let acc = 0;
-          for (let j = 0; j < n; j++) acc += list[i - j].close * (n - j);
-          return acc / wsum;
-        });
-        const madkx: (number | null)[] = dkx.map((_, i) => {
-          if (i < n + 8) return null;               // 需 10 个有效 DKX
-          let acc = 0;
-          for (let j = 0; j < 10; j++) acc += dkx[i - j]!;
-          return acc / 10;
-        });
-        const rows = list.map((_, i) => {
-          const cur = dkx[i], curM = madkx[i];
-          const prev = dkx[i - 1], prevM = madkx[i - 1];
-          const ready = cur != null && curM != null && prev != null && prevM != null;
-          const g = ready && prev <= prevM && cur > curM;      // 上穿=金叉
-          const dth = ready && prev >= prevM && cur < curM;    // 下穿=死叉
-          return { dkx: cur, madkx: curM, date: fmt(i), gold: g ? cur : null, death: dth ? cur : null };
-        });
-        return rows as never;
-      },
+      calcParams: [
+        { key: "n", value: 14 },
+        { key: "m1", value: 3 },
+        { key: "m2", value: 3 },
+      ],
+      calc: calcDkx as never,
       // 只保留两条线的图例（tooltip 用）；实际绘制全部交给 draw（返回 true 覆盖默认 figure）
       figures: [
         { key: "dkx", title: "DKX", type: "line", styles: () => ({ color: trendPalette().fast }) },
@@ -1766,6 +1881,92 @@ function ensureRegistered(): void {
         // 标签色取主题变量（浅色主题自动换成更深的红/绿，白底上对比更足；intl 方向同样跟随）
         label(golds, cssv("--up"), false);
         label(deaths, cssv("--down"), true);
+        // 4) 右端线名：两条线同属一套通道配色、光看走势分不出谁是快线，直接标在末端
+        //    （DKX = 20 日加权，转向快；MADKX = DKX 的 10 日均线，更平滑）
+        ctx.font = "600 9px ui-monospace,SFMono-Regular,Menlo,monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        const usedY: number[] = [];
+        ([["dkx", pal.fast, "DKX 快"], ["madkx", pal.slow, "MADKX 慢"]] as const).forEach(([key, color, text]) => {
+          let i = to;
+          while (i >= from && typeof data[i]?.[key] !== "number") i--;
+          const v = data[i]?.[key];
+          if (typeof v !== "number" || !Number.isFinite(v)) return;
+          let y = yAxis.convertToPixel(v);
+          for (const u of usedY) if (Math.abs(u - y) < 11) y = u + (y >= u ? 11 : -11);
+          usedY.push(y);
+          ctx.lineJoin = "round";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = cssv("--page");    // 底色描边：压住 K 线也不糊
+          ctx.strokeText(text, bounding.width - 4, y);
+          ctx.fillStyle = color;
+          ctx.fillText(text, bounding.width - 4, y);
+        });
+        ctx.restore();
+        return true;
+      },
+    });
+  } catch { /* 重复注册忽略 */ }
+  // DKX 主图版：同一条 DKX/MADKX 直接叠在 K 线上。交叉只画圆点、不写「金叉/死叉」两排文字，
+  // 主图要留给蜡烛和价位；线名统一收进面板顶部图例行（与均线图例同款），不再画在绘图区右端。
+  try {
+    registerIndicator({
+      name: "ZY_DKX_MAIN",
+      shortName: "DKX",
+      precision: 2,
+      calcParams: [
+        { key: "n", value: 14 },
+        { key: "m1", value: 3 },
+        { key: "m2", value: 3 },
+      ],
+      calc: calcDkx as never,
+      figures: [
+        { key: "dkx", title: "DKX", type: "line", styles: () => ({ color: trendPalette().fast }) },
+        { key: "madkx", title: "MADKX", type: "line", styles: () => ({ color: trendPalette().slow }) },
+      ],
+      draw: ({ ctx, chart, indicator, xAxis, yAxis, bounding }) => {
+        const data = indicator.result as unknown as (DkxRow | null)[];
+        if (!data.length) return true;
+        const range = chart.getVisibleRange();
+        const from = Math.max(0, Math.floor(range.from));
+        const to = Math.min(data.length - 1, Math.ceil(range.to));
+        const pal = trendPalette();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, bounding.width, bounding.height);
+        ctx.clip();
+        // 1) 两条线
+        ctx.lineWidth = 1.2;
+        ctx.lineJoin = "round";
+        ([["dkx", pal.fast], ["madkx", pal.slow]] as const).forEach(([key, color]) => {
+          ctx.beginPath();
+          let started = false;
+          for (let i = from; i <= to; i++) {
+            const v = data[i]?.[key];
+            if (typeof v !== "number" || !Number.isFinite(v)) { started = false; continue; }
+            const x = xAxis.convertToPixel(i), y = yAxis.convertToPixel(v);
+            if (started) ctx.lineTo(x, y);
+            else { ctx.moveTo(x, y); started = true; }
+          }
+          ctx.strokeStyle = color;
+          ctx.stroke();
+        });
+        // 2) 金叉 / 死叉只留圆点
+        for (let i = from; i <= to; i++) {
+          const r = data[i];
+          if (!r) continue;
+          const x = xAxis.convertToPixel(i);
+          ([["--up", r.gold], ["--down", r.death]] as const).forEach(([varc, v]) => {
+            if (typeof v !== "number") return;
+            ctx.beginPath();
+            ctx.arc(x, yAxis.convertToPixel(v), 2.6, 0, Math.PI * 2);
+            ctx.fillStyle = cssv(varc);
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = "rgba(0,0,0,.55)";
+            ctx.stroke();
+          });
+        }
         ctx.restore();
         return true;
       },
@@ -1871,6 +2072,36 @@ function ensureRegistered(): void {
         { key: "k", title: "K", type: "line", styles: () => ({ color: "#FF9F43" }) },
         { key: "d", title: "D", type: "line", styles: () => ({ color: "#4DD0E1" }) },
         { key: "j", title: "J", type: "line", styles: () => ({ color: "#AB47BC" }) },
+        dash("ob", "超买80"), dash("os", "超卖20"),
+      ],
+    });
+    // KD 随机指标（KDJ 去掉 J 的版本）：标准默认 9,3,3；80/20 超买超卖线
+    registerIndicator({
+      name: "KDX",
+      shortName: "KD",
+      precision: 2,
+      calcParams: [
+        { key: "n", value: 9 }, { key: "m1", value: 3 }, { key: "m2", value: 3 },
+      ],
+      calc: (kLineDataList, indicator) => {
+        const p: Record<string, number> = { n: 9, m1: 3, m2: 3 };
+        indicator?.calcParams?.forEach((x: { key?: string; value?: number }) => {
+          if (x.key !== undefined) p[x.key] = x.value!;
+        });
+        const list = kLineDataList as unknown as { high: number; low: number; close: number }[];
+        const n = Math.max(1, Math.round(p.n));
+        const rsv: (number | null)[] = list.map((_, i) => {
+          if (i < n - 1) return null;
+          let h = -Infinity, l = Infinity;
+          for (let j = i - n + 1; j <= i; j++) { h = Math.max(h, list[j].high); l = Math.min(l, list[j].low); }
+          return h === l ? 50 : ((list[i].close - l) / (h - l)) * 100;
+        });
+        const k = smaCn(rsv, p.m1, 1), d = smaCn(k, p.m2, 1);
+        return list.map((_, i) => ({ k: k[i], d: d[i], ob: 80, os: 20 }));
+      },
+      figures: [
+        { key: "k", title: "K", type: "line", styles: () => ({ color: "#FF9F43" }) },
+        { key: "d", title: "D", type: "line", styles: () => ({ color: "#4DD0E1" }) },
         dash("ob", "超买80"), dash("os", "超卖20"),
       ],
     });
@@ -2094,25 +2325,44 @@ function ensureRegistered(): void {
         ctx.beginPath();
         ctx.rect(0, 0, bounding.width, bounding.height);
         ctx.clip();
-        // 建仓价基准线：加/减的百分比都以它为基准
-        if (trainAnchor != null && isFinite(trainAnchor)) {
-          const ay = yAxis.convertToPixel(trainAnchor);
-          if (ay >= 0 && ay <= bounding.height) {
-            ctx.save();
-            ctx.setLineDash([4, 4]);
-            ctx.strokeStyle = cssv("--dim") || NEUTRAL;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(0, ay);
-            ctx.lineTo(bounding.width, ay);
-            ctx.stroke();
-            ctx.restore();
-            ctx.font = `${font}px ui-monospace,SFMono-Regular,Menlo,monospace`;
-            ctx.textAlign = "right";
-            ctx.textBaseline = "bottom";
-            ctx.fillStyle = cssv("--faint") || NEUTRAL;
-            ctx.fillText(`建仓价 ${trainAnchor.toFixed(trainAnchor < 10 ? 3 : 2)}`, bounding.width - 4, ay - 3);
-          }
+        // 训练参考线：每轮建仓三根 —— 建仓价（实线）/ 减仓线（+刻度%）/ 加仓线（−刻度%）
+        const lvList: TrainLevel[] = trainLevels.length
+          ? trainLevels
+          : trainAnchor != null && isFinite(trainAnchor)
+            ? [{ price: trainAnchor, label: "建仓价", token: "dim", dash: true }]
+            : [];
+        const dec = (p: number): number => (p < 10 ? 3 : 2);
+        /** 已占用的标签纵坐标：三根线 + 多轮建仓时标签会挤在一起，按「上方 → 下方 → 更上方」错开 */
+        const usedLy: number[] = [];
+        const lh = font + 4;
+        const free = (y: number): boolean => usedLy.every((u) => Math.abs(u - y) >= lh);
+        for (const lv of lvList) {
+          if (!(lv.price > 0)) continue;
+          const ay = yAxis.convertToPixel(lv.price);
+          if (!(ay >= 0 && ay <= bounding.height)) continue;
+          const color = lv.token.startsWith("#") ? lv.token : (cssv(`--${lv.token}`) || NEUTRAL);
+          ctx.save();
+          ctx.globalAlpha = lv.dim ? 0.45 : 1;
+          ctx.setLineDash(lv.dash ? [4, 4] : []);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lv.dash ? 1 : 1.2;
+          ctx.beginPath();
+          ctx.moveTo(0, ay);
+          ctx.lineTo(bounding.width, ay);
+          ctx.stroke();
+          ctx.restore();
+          let ly = ay - 3;
+          let base: CanvasTextBaseline = "bottom";
+          if (!free(ly)) { ly = ay + 3; base = "top"; }
+          if (!free(ly)) { ly = ay - 3 - lh; base = "bottom"; }
+          usedLy.push(ly);
+          ctx.font = `${font}px ui-monospace,SFMono-Regular,Menlo,monospace`;
+          ctx.textAlign = "right";
+          ctx.textBaseline = base;
+          ctx.fillStyle = color;
+          ctx.globalAlpha = lv.dim ? 0.6 : 1;
+          ctx.fillText(`${lv.label} ${lv.price.toFixed(dec(lv.price))}`, bounding.width - 4, ly);
+          ctx.globalAlpha = 1;
         }
         ctx.font = `600 ${font}px ui-monospace,SFMono-Regular,Menlo,monospace`;
         ctx.textAlign = "center";
@@ -2304,7 +2554,7 @@ export const IND_DEFS: IndDef[] = [
   { key: "ma", kc: "MA", label: "均线", cat: "main", where: "main", desc: "移动平均线（周期可设置）" },
   { key: "td", kc: "ZY_TD_SEQ", label: "九转序列", cat: "main", where: "main", desc: "TD Sequential：只在成立的计数节点处标数字（需完美检验）" },
   { key: "ema", kc: "EMA", label: "指数均线", cat: "main", where: "main", desc: "指数移动平均线" },
-  { key: "boll", kc: "BOLLX", label: "BOLL", cat: "main", where: "main", desc: "布林带（虚线三轨+淡填充）" },
+  { key: "boll", kc: "BOLLX", label: "BOLL", cat: "main", where: "main", desc: "布林带：上/中/下三条虚线轨道，轨道之间不填充" },
   { key: "sar", kc: "SAR", label: "SAR", cat: "main", where: "main", desc: "抛物线转向（停损点）" },
   { key: "short", kc: "SHORT_TREND_CHANNEL", label: "短线趋势", cat: "main", where: "main", desc: "短线操盘趋势通道（价格相对慢线的位置着色）" },
   { key: "maincost", kc: "ZY_MAIN_COST", label: "主力成本", cat: "main", where: "main", desc: "按量能占比分档权重的多条成本线，齿轮里可逐条开关；原软件标注仅大盘，此处个股也可显示" },
@@ -2312,6 +2562,7 @@ export const IND_DEFS: IndDef[] = [
   { key: "avg", kc: "TIME_AVG", label: "均价线", cat: "main", where: "main", desc: "分时均价线（日内）" },
   { key: "bbi", kc: "BBI", label: "BBI", cat: "main", where: "main", desc: "多空指数（四均线加权）" },
   { key: "bbiboll", kc: "BBIBOLL", label: "BBIBOLL", cat: "main", where: "main", desc: "BBI 布林变异带（多均线布林）" },
+  { key: "dkxmain", kc: "ZY_DKX_MAIN", label: "DKX（主图）", cat: "main", where: "main", desc: "多空线叠加在 K 线上：DKX 快线 + MADKX 慢线，交叉处标圆点；默认参数 14/3/3（N 日加权 → M1 日均线 → M2 日均线），右上角齿轮可改，与「DKX（副图）」共用" },
   // 趋势类
   { key: "trendhistogram", kc: "ZY_TREND_HISTOGRAM", label: "趋势柱线", cat: "trend", where: "sub", desc: "零轴至中期值、短期至中期值的红绿实心柱；个股与指数可用" },
   { key: "macd", kc: "MACDX", label: "MACD", cat: "trend", where: "sub", desc: "指数平滑异同移动平均（DIF/DEA 折线 + MACD 柱改竖线段，红绿按正负）" },
@@ -2319,10 +2570,11 @@ export const IND_DEFS: IndDef[] = [
   { key: "trix", kc: "TRIX", label: "TRIX", cat: "trend", where: "sub", desc: "三重指数平滑平均线" },
   { key: "emv", kc: "EMV", label: "EMV", cat: "trend", where: "sub", desc: "简易波动指标（量价趋势）" },
   { key: "dma", kc: "DMA", label: "DMA", cat: "trend", where: "sub", desc: "平均线差（快慢均线差值）" },
-  { key: "dkx", kc: "ZY_DKX", label: "DKX", cat: "trend", where: "sub", desc: "多空线：近 20 日收盘价加权（20…1）平滑，再取 10 日均线；DKX 上穿 MADKX 标金叉、下穿标死叉" },
+  { key: "dkx", kc: "ZY_DKX", label: "DKX（副图）", cat: "trend", where: "sub", desc: "多空线：DKX = N 日加权收盘价再取 M1 日均线，MADKX = DKX 的 M2 日均线（默认 14/3/3，与主图共用参数）。DKX 上穿 MADKX 标金叉、下穿标死叉" },
   // 动量类
   { key: "stockoperate", kc: "ZY_STOCK_OPERATE", label: "个股操盘", cat: "mom", where: "sub", desc: "收盘在近期高低区间的位置平滑；红柱=站上慢线、绿柱=跌破慢线；三根水平参考线；波段/反弹/超跌进场时信号线上移" },
   { key: "kdj", kc: "KDJX", label: "KDJ", cat: "mom", where: "sub", desc: "随机指标（超买/超卖参考线）" },
+  { key: "kd", kc: "KDX", label: "KD", cat: "mom", where: "sub", desc: "随机指标 KD：K/D 两线 + 80/20 超买超卖线，默认 9,3,3（不含 J）" },
   { key: "rsi", kc: "RSIX", label: "RSI", cat: "mom", where: "sub", desc: "相对强弱指标（超买/超卖参考线）" },
   { key: "cci", kc: "CCI", label: "CCI", cat: "mom", where: "sub", desc: "顺势指标（脱离常态范围）" },
   { key: "roc", kc: "ROC", label: "ROC", cat: "mom", where: "sub", desc: "变动率指标" },
@@ -2347,6 +2599,7 @@ export const IND_DEFS: IndDef[] = [
   { key: "bias", kc: "BIAS", label: "BIAS", cat: "swing", where: "sub", desc: "乖离率（偏离均线程度）" },
   // 波动分位类
   { key: "atr", kc: "ATR", label: "ATR", cat: "volat", where: "sub", desc: "真实波幅（波动强度）" },
+  { key: "bollsub", kc: "BOLLX_SUB", label: "BOLL（副图）", cat: "volat", where: "sub", desc: "布林带放副图并叠加 K 线：蜡烛 + 上/中/下三轨细虚线，轨道之间不做填充；与主图 BOLL 同一套算法与参数（20,2）" },
   { key: "sixseg", kc: "SIXSEG", label: "六段", cat: "volat", where: "sub", desc: "趋势线六位置（超跌/反弹/突破/超涨/回踩/跌破）：价格相对短线趋势快慢线的位置" },
 ];
 export const IND_BY_KEY: Record<string, IndDef> = Object.fromEntries(IND_DEFS.map((d) => [d.key, d]));
@@ -2397,6 +2650,18 @@ export interface UdSnap {
   /** 当前高亮联动段在 stats.segs 中的下标，-1 = 未选中 */
   focus: number;
   dates: string[];
+  /** 当前周期数据区间 */
+  range: { from: string; to: string; bars: number };
+  /** 跌幅极值：最深的一段下跌（含 8%~10% 灰段） */
+  maxDn: { pct: number; from: string; to: string } | null;
+  /** 涨幅极值：最大的一段上涨（含 8%~10% 灰段） */
+  maxUp: { pct: number; from: string; to: string } | null;
+  /** 下跌段样本数（有效下跌 + 8%~10% 灰段） */
+  ddN: number;
+  /** 跌幅区间累计占比：|跌| ≥ 10 / 20 / 30 / 40% 各占全部下跌段的百分比 */
+  ddShare: { t: number; share: number; n: number }[];
+  /** 幅度分档（10~20 / 20~30 / … / ≥80），涨跌各自次数与占该方向样本的百分比 */
+  bands: { t: number; up: number; down: number; upShare: number; downShare: number }[];
 }
 
 export interface KlineChartHandle {
@@ -2404,6 +2669,8 @@ export interface KlineChartHandle {
   setData: (bars: Bar[], keepView?: boolean, floatShares?: number | null, focusDate?: string, symbol?: string) => void;
   /** 涨跌统计快照（当前图表全部数据，供右侧卡片展示） */
   udSnap: () => UdSnap | null;
+  /** 涨跌统计专用序列（不复权）：与主图同长度同日期时优先用它算统计，null 表示跟随主图 */
+  setStatsBars: (list: { high: number; low: number; open?: number; close?: number; date?: string }[] | null) => void;
   /** 涨跌统计联动：首段 / 上一段 / 下一段 / 尾段（只走有效段），滚动并高亮对应线段 */
   udGo: (kind: "first" | "prev" | "next" | "last") => void;
   /** 主图多选叠加：增量增删，不动已叠加的同名指标 */
@@ -2427,7 +2694,7 @@ export interface KlineChartHandle {
   /** 当前视图最后一根可见K线的日期（训练模式「从当前视图开始」用） */
   visibleEnd: () => string | null;
   /** 训练模式标记：建仓 / 加仓 / 减仓（按日期挂到当前周期K线；空数组即清空） */
-  setTrainMarks: (marks: TrainChartMark[], anchor?: number | null) => void;
+  setTrainMarks: (marks: TrainChartMark[], anchor?: number | null, levels?: TrainLevel[]) => void;
   /** 训练模式视图：末根居中（右侧空出半个画面），退出训练恢复贴右留白 */
   setCenterLatest: (on: boolean) => void;
   /** 数据/主题变化后重画底部导航条缩略图 */
@@ -2680,14 +2947,43 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   };
   window.addEventListener("yc:device", onDeviceChange);
 
-  /* ── 图内右上角指标图例：色块 + 名称；操盘趋势按本面板数据判多空 ── */
+  /* ── 面板顶部指标图例：色块 + 名称；操盘趋势按本面板数据判多空 ──
+   *  放在绘图容器 el 之前的独立一行（flex 纵向面板的顶部），不覆盖 K 线；
+   *  不再用 absolute 浮在图表右上角，任何面板尺寸下都不会遮挡蜡烛。 */
   const legend = document.createElement("div");
-  legend.className = "legend";
-  el.appendChild(legend);
+  legend.className = "legend kl-legend";
+  const legendHost = el.parentElement ?? el;
+  if (legendHost === el) el.appendChild(legend);
+  else legendHost.insertBefore(legend, el);
   let legendInds: MainKey[] = [];
+  /* DKX 图例数值：优先跟随十字光标所在根，离开光标或未悬停时取最新一根。 */
+  let legendHover: number | null = null;
+  const updateDkxLegend = (): void => {
+    const vals = legend.querySelectorAll<HTMLElement>("b.kl-val");
+    if (!vals.length) return;
+    const ind = chart.getIndicators({ paneId: mainPaneId }).find((i) => i.name === "ZY_DKX_MAIN");
+    const res = ind?.result as unknown as ({ dkx: number | null; madkx: number | null } | null)[] | undefined;
+    if (!res?.length) { vals.forEach((n) => { n.textContent = "—"; }); return; }
+    const idx = legendHover != null && legendHover >= 0 && legendHover < res.length
+      ? legendHover : res.length - 1;
+    const row = res[idx];
+    const dp = priceDigits(curSymbol);
+    vals.forEach((n) => {
+      const v = row?.[n.dataset.kl as "dkx" | "madkx"];
+      n.textContent = v == null || !Number.isFinite(v) ? "—" : v.toFixed(dp);
+    });
+  };
   const drawLegend = (inds: MainKey[]) => {
     legendInds = inds;
     const parts: string[] = [];
+    /* DKX 主图图例放在最左侧：线名 + 当前数值（跟随十字光标，无光标时取最新一根）。
+       与右侧均线组用竖分隔线 + 留白隔开，避免拥挤。 */
+    if (inds.includes("dkxmain")) {
+      const p = trendPalette();
+      parts.push(`<span class="kl-dkx" title="DKX 快线 / MADKX 慢线（数值跟随光标，无光标取最新）">` +
+        `<i style="background:${p.fast}"></i>DKX<b class="kl-val" data-kl="dkx">—</b>` +
+        `<i style="background:${p.slow}"></i>MADKX<b class="kl-val" data-kl="madkx">—</b></span>`);
+    }
     if (inds.includes("ma"))
       parts.push(visibleMARows().map((line) =>
         `<span><i style="background:${line.color}"></i>${line.label}</span>`).join(""));
@@ -2714,7 +3010,14 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
     }
     legend.innerHTML = parts.join("");
     legend.style.display = parts.length ? "flex" : "none";
+    updateDkxLegend();
   };
+  // 光标移出图表：DKX 图例回到「最新一根」口径
+  el.addEventListener("mouseleave", () => {
+    if (legendHover == null) return;
+    legendHover = null;
+    updateDkxLegend();
+  });
 
   const onCross = (...args: unknown[]) => {
     // 框选模式下已有区间卡：不再叠一张十字光标卡（两张同风格浮卡会互相打架）
@@ -2722,7 +3025,11 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
     // 连线测量模式：十字光标卡让位给测量卡，只保留十字线
     if (measureMode) { tip.style.display = "none"; hideYlab(); return; }
     const ch = args[0] as { x?: number; y?: number; paneId?: string } | null;
-    if (!ch || ch.x == null || ch.y == null) { tip.style.display = "none"; hideYlab(); return; }
+    if (!ch || ch.x == null || ch.y == null) {
+      tip.style.display = "none"; hideYlab();
+      legendHover = null; updateDkxLegend();
+      return;
+    }
     const list = chart.getDataList() as { timestamp: number; open: number; high: number; low: number; close: number; volume?: number; amount?: number; date?: string }[];
     // v10 crosshair 事件只带坐标，经 convertFromPixel 反查数据索引（策影同款）
     const hit = chart.convertFromPixel([{ x: ch.x }]) as unknown;
@@ -2739,7 +3046,12 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       }
     }
     const bar = di != null ? list[di] : undefined;
-    if (!bar) { tip.style.display = "none"; hideYlab(); return; }
+    if (!bar) {
+      tip.style.display = "none"; hideYlab();
+      legendHover = null; updateDkxLegend();
+      return;
+    }
+    legendHover = di!; updateDkxLegend();
     const prev = di! > 0 ? list[di! - 1] : undefined;
     const base = prev?.close || bar.open;                 // 涨跌/振幅基准（首根 vs 开盘）
     const chg = bar.close - base;
@@ -2789,12 +3101,33 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   };
   try { chart.subscribeAction("onCrosshairChange", onCross as never); } catch { /* 忽略 */ }
 
-  /* ── 双击吸附：把十字光标水平线锁到该根 K 线的高点/低点（按双击位置判定） ── */
+  /** 双击 y 坐标命中的副图窗格（不含主图 / X 轴 / 放大态下高度归零的窗格） */
+  const subPaneAtY = (y: number): string | null => {
+    for (const p of chart.getPaneOptions() as { id: string }[]) {
+      if (p.id === mainPaneId || p.id === "x_axis_pane") continue;
+      const box = chart.getSize(p.id, "main");
+      if (!box || box.height <= 0) continue;
+      if (y >= box.top && y <= box.top + box.height) return p.id;
+    }
+    return null;
+  };
+  let dblSuppressUntil = 0;             // 手机双击已处理，拦掉随后可能派生的原生 dblclick
+
+  /* ── 双击：副图 → 单独放大 / 再次双击还原（通达信手感）；主图 → 高低点吸附 ── */
   const onDbl = (e: MouseEvent) => {
     if (e.button !== 0 || rangeMode || measureMode || onWidget(e)) return;
+    if (Date.now() < dblSuppressUntil) return;
     const rect = el.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    // 只处理主图：成交量 / MACD 等副图双击不参与吸附
+    // 副图双击：该副图占满副图区（主图高度与指标设置、缩放滚动状态都不动）
+    const sub = subPaneAtY(y);
+    if (sub) {
+      e.preventDefault();
+      e.stopPropagation();
+      soloSub(soloPane === sub ? "" : sub);
+      return;
+    }
+    // 主图双击：把十字光标水平线锁到该根 K 线的高点/低点
     const pane = chart.getSize(mainPaneId, "main");
     if (!pane || y < pane.top || y > pane.top + pane.height) return;
     const list = chart.getDataList() as unknown as Bar[];
@@ -3400,7 +3733,39 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
     pinchDist = p.d;
   };
   const onPinchEnd = (e: TouchEvent): void => { if (e.touches.length < 2) pinchDist = 0; };
-  /* ── 右键菜单：从该根 K 线开始训练（手机端不弹，继续拦系统长按菜单） ── */
+  /* 手机端双击副图放大：iOS / 部分安卓不派发 dblclick，用两次点击的时间与位置自行判定。
+   * 长按出十字光标、拖动平移都排除在外，只有「短按 + 原地两连击」才触发。 */
+  let tapAt = 0, tapX = 0, tapY = 0, tapStartAt = 0, tapStartX = 0, tapStartY = 0;
+  const onTapStart = (e: TouchEvent): void => {
+    if (e.touches.length !== 1) { tapAt = 0; return; }
+    tapStartAt = Date.now();
+    tapStartX = e.touches[0].clientX;
+    tapStartY = e.touches[0].clientY;
+  };
+  const onTapEnd = (e: TouchEvent): void => {
+    if (!isMobileView() || e.touches.length > 0 || e.changedTouches.length !== 1) return;
+    if (rangeMode || measureMode) return;
+    const t = e.changedTouches[0];
+    if (t.target instanceof Element && t.target.closest("button, .kl-nav, .kl-ipanel, .kl-more")) return;
+    const now = Date.now();
+    if (now - tapStartAt > 300
+      || Math.hypot(t.clientX - tapStartX, t.clientY - tapStartY) > 10) { tapAt = 0; return; }
+    const r = el.getBoundingClientRect();
+    const x = t.clientX - r.left, y = t.clientY - r.top;
+    if (now - tapAt < 320 && Math.abs(x - tapX) < 28 && Math.abs(y - tapY) < 28) {
+      tapAt = 0;
+      const sub = subPaneAtY(y);
+      if (sub) {
+        dblSuppressUntil = now + 600;
+        soloSub(soloPane === sub ? "" : sub);
+      }
+      return;
+    }
+    tapAt = now; tapX = x; tapY = y;
+  };
+  /* ── 右键：按住拖动平移 K 线，原地单击才弹出「看当日分时」小菜单 ──
+   * 训练入口改到工具条「训练」按钮（打开浮层后点 K 线即可选起点），
+   * 右键不再承担训练职责，拖动与单击各司其职（手机端只拦系统菜单）。 */
   const ctxMenu = document.createElement("div");
   ctxMenu.className = "kl-ctx";
   ctxMenu.style.display = "none";
@@ -3410,43 +3775,65 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   ctxMenu.addEventListener("click", (e) => {
     if (!ctxDate) return;
     const hit = (e.target as HTMLElement).closest("[data-kl-day]");
-    if (hit) {
-      const d = ctxDate;
-      hideCtx();
-      document.dispatchEvent(new CustomEvent("yc:kl-day", { detail: { date: d } }));
-      return;
-    }
-    if (!(e.target as HTMLElement).closest("[data-kt-start]")) return;
+    if (!hit) return;
     const d = ctxDate;
     hideCtx();
-    document.dispatchEvent(new CustomEvent("yc:train-start", { detail: { date: d } }));
+    document.dispatchEvent(new CustomEvent("yc:kl-day", { detail: { date: d, symbol: curSymbol } }));
   });
   const onDocDown = (e: PointerEvent): void => {
     if (!ctxMenu.contains(e.target as Node)) hideCtx();
   };
   document.addEventListener("pointerdown", onDocDown, true);
-  const onCtxMenu = (e: MouseEvent): void => {
-    if (isMobileView()) { e.preventDefault(); return; }
+  const openCtxAt = (clientX: number, clientY: number): void => {
     const list = chart.getDataList() as { date?: string; timestamp: number }[];
     const r = el.getBoundingClientRect();
-    const hit = chart.convertFromPixel([{ x: e.clientX - r.left }]) as unknown;
+    const hit = chart.convertFromPixel([{ x: clientX - r.left }]) as unknown;
     const di = (Array.isArray(hit) ? (hit[0] as { dataIndex?: number }) : (hit as { dataIndex?: number }))?.dataIndex;
     if (di == null || di < 0 || di >= list.length) { hideCtx(); return; }
-    e.preventDefault();
     ctxDate = list[di].date ?? ymd(list[di].timestamp);
-    ctxMenu.innerHTML = `<button type="button" data-kl-day>◷ 看 ${ctxDate} 当日分时</button>` +
-      `<button type="button" data-kt-start>▶ 从 ${ctxDate} 开始训练</button>`;
+    ctxMenu.innerHTML = `<button type="button" data-kl-day>◷ 看 ${ctxDate} 当日分时（本页）</button>`;
     ctxMenu.style.display = "block";
     // 贴边反向夹住，别被画布裁掉
-    const left = Math.max(0, Math.min(e.clientX - r.left, el.clientWidth - ctxMenu.offsetWidth - 6));
-    const top = Math.max(0, Math.min(e.clientY - r.top, el.clientHeight - ctxMenu.offsetHeight - 6));
+    const left = Math.max(0, Math.min(clientX - r.left, el.clientWidth - ctxMenu.offsetWidth - 6));
+    const top = Math.max(0, Math.min(clientY - r.top, el.clientHeight - ctxMenu.offsetHeight - 6));
     ctxMenu.style.left = `${left}px`;
     ctxMenu.style.top = `${top}px`;
   };
+  // 右键拖动平移：指针按下后按位移滚动，松手时若几乎没动才弹菜单
+  const rc = { on: false, moved: false, x: 0, y: 0 };
+  const onRcDown = (e: PointerEvent): void => {
+    if (isMobileView() || e.button !== 2) return;
+    rc.on = true; rc.moved = false; rc.x = e.clientX; rc.y = e.clientY;
+  };
+  const onRcMove = (e: PointerEvent): void => {
+    if (!rc.on || !(e.buttons & 2)) return;
+    const dx = e.clientX - rc.x, dy = e.clientY - rc.y;
+    if (!rc.moved && Math.hypot(dx, dy) <= 4) return;
+    rc.moved = true;
+    hideCtx();
+    el.style.cursor = "grabbing";
+    try { chart.scrollByDistance(-dx, 0); } catch { /* 忽略 */ }
+    rc.x = e.clientX; rc.y = e.clientY;
+  };
+  const onRcUp = (e: PointerEvent): void => {
+    if (e.button !== 2 || !rc.on) return;
+    const moved = rc.moved;
+    rc.on = false; rc.moved = false;
+    el.style.cursor = "";
+    if (!moved) openCtxAt(e.clientX, e.clientY);
+  };
+  el.addEventListener("pointerdown", onRcDown);
+  window.addEventListener("pointermove", onRcMove);
+  window.addEventListener("pointerup", onRcUp);
+  const onCtxMenu = (e: MouseEvent): void => { e.preventDefault(); };
+  el.addEventListener("contextmenu", onCtxMenu);
   el.addEventListener("touchstart", onPinchStart, { capture: true, passive: true });
   el.addEventListener("touchmove", onPinchMove, { capture: true, passive: false });
   el.addEventListener("touchend", onPinchEnd, { capture: true, passive: true });
   el.addEventListener("touchcancel", onPinchEnd, { capture: true, passive: true });
+  el.addEventListener("touchstart", onTapStart, { capture: true, passive: true });
+  el.addEventListener("touchend", onTapEnd, { capture: true, passive: true });
+  el.addEventListener("touchcancel", onTapEnd, { capture: true, passive: true });
   el.addEventListener("contextmenu", onCtxMenu);
 
   /* ── 单根选中（点击蜡烛）：图上高亮该根，行情页把右列资金卡切到该交易日 ──
@@ -3458,8 +3845,6 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   pick.style.display = "none";
   pick.innerHTML = "<b></b>";
   el.appendChild(pick);
-  // 操作提示（悬停可见）：激活/取消路径都说清楚
-  el.title = "框选模式下左键拖拽统计区间；开启「单选」后点击 K 线选中单根（再点取消 · ESC 关闭）";
   let pickDate: string | null = null;
 
   const drawPick = (): void => {
@@ -3556,8 +3941,18 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   });
 
   const onBarClick = (...args: unknown[]) => {
+    const di = (args[0] as { dataIndex?: number } | null | undefined)?.dataIndex;
+    // 点击哪根 K 线：训练面板打开且未开始时会用它当起点（train.ts 监听）
+    if (di != null) {
+      const bar = (chart.getDataList() as { date?: string; timestamp: number }[])[di];
+      if (bar) {
+        document.dispatchEvent(new CustomEvent("yc:kl-date", {
+          detail: { date: bar.date ?? ymd(bar.timestamp), symbol: curSymbol },
+        }));
+      }
+    }
     if (!pickMode) return;                       // 未开启单选模式：点击不选中单根
-    pickAtIndex((args[0] as { dataIndex?: number } | null | undefined)?.dataIndex);
+    pickAtIndex(di);
   };
   // 原生精确点击（点在蜡烛实体上）与上面的按列判定互为补充：重复点同一根会被去重
   try { chart.subscribeAction("onCandleBarClick", onBarClick as never); } catch { /* 忽略 */ }
@@ -3568,19 +3963,78 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   try { chart.subscribeAction("onScroll", onViewRefresh as never); } catch { /* 忽略 */ }
 
   // 智能高度（闭包函数：setSub 与 resize 内部也复用）
+  let soloPane = "";   // 单独观看的副图窗格；空串=常规布局
+  // 用户拖过分隔条后，按「指示名 → 高度占比」记住（换股票 / 刷新都沿用）
+  const PANE_H_KEY = "yc_pane_h";
+  const readPaneH = (): Record<string, number> => {
+    try {
+      return (JSON.parse(localStorage.getItem(PANE_H_KEY) || "{}") || {}) as Record<string, number>;
+    } catch {
+      return {};
+    }
+  };
+  let paneHTimer = 0;
+  const savePaneHeights = (): void => {
+    if (soloPane) return;                      // 放大态的高度是临时的，不记
+    window.clearTimeout(paneHTimer);
+    paneHTimer = window.setTimeout(() => {
+      const H = el.clientHeight;
+      if (soloPane || !H) return;
+      const out: Record<string, number> = {};
+      (chart.getPaneOptions() as { id: string; height: number }[]).forEach((p) => {
+        if (p.id === "x_axis_pane") return;
+        // 主图记在 _main；副图按指标名记（BIAS/MACD…），与标的分开，换股不会丢
+        const key = p.id === "candle_pane"
+          ? "_main"
+          : (chart.getIndicators({ paneId: p.id })[0]?.name || p.id);
+        out[key] = Math.round((p.height / H) * 1000) / 1000;
+      });
+      try { localStorage.setItem(PANE_H_KEY, JSON.stringify(out)); } catch { /* 忽略 */ }
+    }, 200);
+  };
+  try { chart.subscribeAction("onPaneDrag", savePaneHeights as never); } catch { /* 忽略 */ }
   const applyHeights = () => {
     const auto = localStorage.getItem("yc_autoh") !== "0";
+    const H = el.clientHeight;
     const panes = (chart.getPaneOptions() as { id: string }[])
       .filter((p) => p.id !== "candle_pane" && p.id !== "x_axis_pane");
-    const { main, sub } = smartHeights(el.clientHeight, panes.length);
+    const { main, sub } = smartHeights(H, panes.length);
+    const saved = readPaneH();
+    // 用户手动调过的高度优先，没调过的才用智能比例
+    const pick = (ratio: number | undefined, dft: number): number =>
+      ratio && ratio > 0 ? Math.max(60, Math.round(ratio * H)) : dft;
+    const mainH = pick(saved._main, auto ? main : Math.max(200, H - panes.length * 100 - X_AXIS_H));
+    const solo = soloPane && panes.some((p) => p.id === soloPane) ? soloPane : "";
+    if (!solo) soloPane = "";                  // 窗格重建后 id 失效，自动解除
     try {
-      chart.setPaneOptions({ id: "candle_pane", height: auto ? main : Math.max(200, el.clientHeight - panes.length * 100 - X_AXIS_H) });
-      panes.forEach((p) => chart.setPaneOptions({ id: p.id, height: auto ? sub : 100 }));
+      chart.setPaneOptions({ id: "candle_pane", height: mainH });
+      if (solo) {
+        // 单独观看：主图高度照旧，solo 窗格吃掉其余副图空间，别的副图压到 0
+        const rest = Math.max(120, H - X_AXIS_H - mainH);
+        panes.forEach((p) => chart.setPaneOptions(p.id === solo
+          ? { id: p.id, height: rest, minHeight: 80 }
+          : { id: p.id, height: 0, minHeight: 0 }));
+      } else {
+        panes.forEach((p) => {
+          const k = chart.getIndicators({ paneId: p.id })[0]?.name || "";
+          chart.setPaneOptions({ id: p.id, height: pick(k ? saved[k] : undefined, auto ? sub : 100), minHeight: 30 });
+        });
+      }
     } catch { /* 忽略 */ }
+  };
+  // 单独观看某个副图（KD 放大按钮 / 副图双击调用）：空串退出
+  const soloSub = (paneId: string): void => {
+    soloPane = paneId;
+    applyHeights();
+    kdSettings.setSoloPane(paneId);       // 双击也能让 KD 放大按钮的图标/状态保持一致
+    requestAnimationFrame(syncSubClose);  // 收起 / 恢复各副图角标（✕ / 放大镜 / 六段入口）
   };
 
   const volumeSettings = mountVolumeSettings(chart, el);
+  const macdSettings = mountMacdSettings(chart, el);
+  const kdSettings = mountKdSettings(chart, el, soloSub);
   const mainCostSettings = mountMainCostSettings(chart, el);
+  const dkxSettings = mountDkxSettings(chart, el);
   const maSettings = mountMASettings(chart, el, () => drawLegend(legendInds));
   const biasSettings = mountBiasSettings(chart, el);
   // 指标样式（吸筹形态 / 拐点标记）：只影响绘制，切完让整图重绘一次即可
@@ -3724,6 +4178,9 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       const pane = key ? chart.getDom(ind.paneId) : null;
       if (!key || !pane) return;
       alive.add(ind.paneId);
+      // 放大某个副图时其它副图高度归零：它们的 ✕ / 入口按钮一并收起，
+      // 避免几个按钮叠在放大图的底边上误触
+      const collapsed = (chart.getSize(ind.paneId, "main")?.height ?? 0) <= 0;
       let btn = closeBtns.get(ind.paneId);
       if (!btn) {
         btn = document.createElement("button");
@@ -3779,13 +4236,17 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       const top = Math.round(pane.getBoundingClientRect().top - elRect.top + 6);
       btn.style.left = `${Math.round(plotRight - 26)}px`;
       btn.style.top = `${top}px`;
+      btn.style.display = collapsed ? "none" : "";
       if (lensBtn && ind.name === "MACDX") {
         lensBtn.style.left = `${Math.round(plotRect.left - elRect.left + 46)}px`;
         lensBtn.style.top = `${top}px`;
+        lensBtn.style.display = collapsed ? "none" : "";
+        if (collapsed) setLens(false);
       }
       if (segBtn && ind.name === "SIXSEG") {
         segBtn.style.left = `${Math.round(plotRect.left - elRect.left + 46)}px`;
         segBtn.style.top = `${top}px`;
+        segBtn.style.display = collapsed ? "none" : "";
       }
       if (plot) closeObserver.observe(plot);
     });
@@ -3812,20 +4273,78 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
   let dataLen = 0;                     // 上一次灌入的 bar 数（判断「增量刷新」还是「换数据源」）
   let udSym = "";                      // 涨跌统计联动：上次标的，换标的重置高亮段
   let curSymbol = "";                  // 当前标的：决定价格精度（ETF 三位小数）
+  let statsBars: { high: number; low: number; open?: number; close?: number; date?: string }[] | null = null;   // 涨跌统计专用（不复权）
 
-  /** 涨跌统计快照（与主图指标同口径，右侧卡片使用） */
+  /** 涨跌统计快照（统计一律用不复权序列；日期与主图对齐，段号仍可直接联动高亮） */
   const udSnap = (): UdSnap | null => {
-    const list = chart.getDataList() as { high: number; low: number; date?: string }[];
+    const shown = chart.getDataList() as { high: number; low: number; date?: string }[];
+    if (!shown.length) return null;
+    /* 不复权序列取用规则：
+       · 同长度同末根日期 → 直接整段替换（普通看盘）
+       · 主图被训练裁短 → 按日期逐根对齐后取同长度尾段（训练只看到 cut 之前）
+       · 都不匹配 → 退回主图序列（至少数字可用，不会错位） */
+    let list = shown;
+    if (statsBars && statsBars.length) {
+      const tail = shown[shown.length - 1]?.date;
+      if (statsBars.length === shown.length && statsBars[statsBars.length - 1]?.date === tail) {
+        list = statsBars;
+      } else if (tail) {
+        let idx = statsBars.length - 1;
+        while (idx >= 0 && statsBars[idx].date !== tail) idx--;
+        if (idx >= 0) {
+          const head = idx + 1 - shown.length;
+          let ok = head >= 0;
+          for (let i = 0; ok && i < shown.length; i++) ok = statsBars[head + i]?.date === shown[i].date;
+          if (ok) list = statsBars.slice(head, idx + 1);
+        }
+      }
+    }
     if (!list.length) return null;
     const stats = upDownStats(list);
     const valid: number[] = [];
     stats.segs.forEach((s, i) => { if (s.valid) valid.push(i); });
     const raw = udFocusMap.get(chart) ?? -1;
+    const downs = stats.segs.filter((s) => s.dir === -1);
+    const ups = stats.segs.filter((s) => s.dir === 1);
+    let worst: UdSegment | null = null;
+    let best: UdSegment | null = null;
+    for (const s of downs) if (!worst || Math.abs(s.pct) > Math.abs(worst.pct)) worst = s;
+    for (const s of ups) if (!best || Math.abs(s.pct) > Math.abs(best.pct)) best = s;
+    const pick = (s: UdSegment | null) => s
+      ? { pct: s.pct, from: list[s.from]?.date || "", to: list[s.to]?.date || "" }
+      : null;
+    const BANDS = [0, 10, 20, 30, 40, 50, 60, 70, 80];   // 0 = <10%（灰段），保证各档占比加总 100%
     return {
       stats,
       valid,
       focus: raw >= 0 && raw < stats.segs.length ? raw : -1,
       dates: list.map((b) => b.date || ""),
+      range: {
+        from: list[0].date || "",
+        to: list[list.length - 1].date || "",
+        bars: list.length,
+      },
+      maxDn: pick(worst),
+      maxUp: pick(best),
+      ddN: downs.length,
+      ddShare: [10, 20, 30, 40].map((t) => {
+        const n = downs.filter((s) => Math.abs(s.pct) >= t).length;
+        return { t, n, share: downs.length ? (n / downs.length) * 100 : 0 };
+      }),
+      /* 分档统计：闭开区间 [t, 下一档)，最后一档 ≥80%。样本含 8%~10% 灰段，
+         与跌幅极值口径一致，这样「10%~20%」能覆盖灰段与刚过 10% 的段。 */
+      bands: BANDS.map((t, i) => {
+        const hi = BANDS[i + 1];
+        const count = (pool: UdSegment[]): number => pool.filter((s) => {
+          const a = Math.abs(s.pct);
+          return a >= t && (hi == null || a < hi);
+        }).length;
+        const up = count(ups);
+        const down = count(downs);
+        return { t, up, down,
+                 upShare: ups.length ? (up / ups.length) * 100 : 0,
+                 downShare: downs.length ? (down / downs.length) * 100 : 0 };
+      }),
     };
   };
 
@@ -3914,6 +4433,8 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
         restoreView();
         drawPick();
         drawMeasure();                 // 数据重灌后按日期重定位测量线
+        legendHover = null;
+        updateDkxLegend();             // 换标的/刷新后同步最新一根的 DKX 数值
       });
       // setDataLoader 的首次回填是异步的：等数据真正就绪后再校一次视图，
       // 否则恢复动作会被后续的加载回调覆盖（视图又跳回默认位置）
@@ -3922,6 +4443,7 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
         if (focusIndex >= 0 && pickMode) pickAtIndex(focusIndex);
         else drawPick();
         drawMeasure();
+        updateDkxLegend();             // 异步回填完成后再校准一次数值
       }, 160);
     },
     setMain(inds: MainKey[]) {
@@ -3960,7 +4482,7 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       if (!have.has("ZY_TRAIN")) {
         chart.createIndicator({ name: "ZY_TRAIN", paneId: "candle_pane", isStack: true, createTooltipDataSource: NO_TIP } as never, true);
       }
-      requestAnimationFrame(mainCostSettings.sync);
+      requestAnimationFrame(() => { mainCostSettings.sync(); dkxSettings.sync(); });
     },
     setLines(fib: boolean, sr: boolean, wave: boolean, box: boolean, pat: boolean) {
       chart.getIndicators({ paneId: "candle_pane" }).forEach((i) => {
@@ -4044,7 +4566,7 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       }
       // 窗格高度交给智能高度统一分配（含 candle_pane）
       applyHeights();
-      requestAnimationFrame(() => { volumeSettings.sync(); mainCostSettings.sync(); biasSettings.sync(); styleSettings.sync(); accStyleSettings.sync(); syncSubClose(); });
+      requestAnimationFrame(() => { volumeSettings.sync(); macdSettings.sync(); kdSettings.sync(); mainCostSettings.sync(); dkxSettings.sync(); biasSettings.sync(); styleSettings.sync(); accStyleSettings.sync(); syncSubClose(); });
     },
     setPeriod(p: TipPeriod) {
       // 只有真正切周期才清联动高亮：applyPanel 每次重灌都会调 setPeriod，
@@ -4057,6 +4579,7 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       chart.setStyles(periodStyles(p));
     },
     udSnap,
+    setStatsBars(list) { statsBars = list; },
     udGo(kind) {
       const snap = udSnap();
       if (!snap || !snap.valid.length) return;
@@ -4110,9 +4633,10 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
         return list[i]?.date ?? null;
       } catch { return null; }
     },
-    setTrainMarks(marks: TrainChartMark[], anchor: number | null = null) {
+    setTrainMarks(marks: TrainChartMark[], anchor: number | null = null, levels: TrainLevel[] = []) {
       trainMarks = marks;
       trainAnchor = anchor;
+      trainLevels = levels;
     },
     setCenterLatest(on: boolean) {
       if (centerLatestBar === on) return;
@@ -4164,7 +4688,7 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
     },
     resize() {
       chart.resize();
-      requestAnimationFrame(() => { applyHeights(); volumeSettings.sync(); mainCostSettings.sync(); maSettings.sync(); biasSettings.sync(); styleSettings.sync(); accStyleSettings.sync(); syncSubClose(); navDraw(); drawPick(); drawMeasure(); });
+      requestAnimationFrame(() => { applyHeights(); volumeSettings.sync(); macdSettings.sync(); kdSettings.sync(); mainCostSettings.sync(); dkxSettings.sync(); maSettings.sync(); biasSettings.sync(); styleSettings.sync(); accStyleSettings.sync(); syncSubClose(); navDraw(); drawPick(); drawMeasure(); });
     },
     destroy() {
       try { chart.unsubscribeAction("onCrosshairChange", onCross as never); } catch { /* 忽略 */ }
@@ -4183,14 +4707,23 @@ export function mountKline(el: HTMLElement): KlineChartHandle {
       el.removeEventListener("touchmove", onPinchMove, true);
       el.removeEventListener("touchend", onPinchEnd, true);
       el.removeEventListener("touchcancel", onPinchEnd, true);
+      el.removeEventListener("touchstart", onTapStart, true);
+      el.removeEventListener("touchend", onTapEnd, true);
+      el.removeEventListener("touchcancel", onTapEnd, true);
       el.removeEventListener("contextmenu", onCtxMenu);
+      el.removeEventListener("pointerdown", onRcDown);
+      window.removeEventListener("pointermove", onRcMove);
+      window.removeEventListener("pointerup", onRcUp);
       document.removeEventListener("pointerdown", onDocDown, true);
       sel.remove();
       selTip.remove();
       mcv.remove();
       mtip.remove();
       volumeSettings.destroy();
+      macdSettings.destroy();
+      kdSettings.destroy();
       mainCostSettings.destroy();
+      dkxSettings.destroy();
       maSettings.destroy();
       biasSettings.destroy();
       styleSettings.destroy();

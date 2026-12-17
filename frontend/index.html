@@ -68,11 +68,12 @@
     <a data-page="motion" data-ic="lightning" data-t="主力动向" data-sz="21"></a>
     <a data-page="chase" data-ic="rocket" data-t="涨停追击" data-sz="21"></a>
     <a data-page="watchlist" data-ic="star" data-t="自选" data-sz="21"></a>
-    <a data-page="monitor" data-ic="bell" data-t="监控" data-sz="21"></a>
     <a data-page="targets" data-ic="funnel" data-t="目标" data-sz="21"></a>
+    <a data-page="monitor" data-ic="bell" data-t="监控" data-sz="21"></a>
     <a data-page="sectors" data-ic="squares-four" data-t="板块" data-sz="21"></a>
     <a data-page="corepicks" data-ic="target" data-t="核心标" data-sz="21"></a>
     <a data-page="etfupdown" data-ic="chart-line" data-t="ETF逻辑" data-sz="21"></a>
+    <a data-page="bt" data-ic="chart-line-up" data-t="策略回测" data-sz="21"></a>
     <a data-page="ai" data-ic="ai-sparkle" data-t="智能" data-sz="21"></a>
     <a data-page="cards" data-ic="cards" data-t="功能卡片" data-sz="21"></a>
     <div class="bot"></div>
@@ -106,9 +107,10 @@
               <span class="seg" id="kl-period">
                 <button data-p="t">分时</button><button data-p="60">60分</button><button data-p="120">120分</button><button class="on" data-p="d">日K</button><button data-p="w">周K</button><button data-p="m">月K</button>
               </span>
-              <span class="seg" id="kl-adjust" title="复权口径：前复权看盘（历史价按之后的分红折算）/ 不复权真实成交价 / 后复权长期收益">
-                <button data-fq="qfq">前复权</button><button data-fq="raw">不复权</button><button data-fq="hfq">后复权</button>
-              </span>
+              <select id="kl-adjust" class="fq-sel" aria-label="复权口径"
+                title="复权口径：前复权看盘（历史价按之后的分红折算，默认）/ 不复权真实成交价 / 后复权长期收益">
+                <option value="qfq">前复权</option><option value="raw">不复权</option><option value="hfq">后复权</option>
+              </select>
               <button class="cbtn m-ind-btn" id="kl-ind-btn" title="主图 / 副图指标设置"><span data-ic="gear" data-sz="13"></span>指标</button>
               <span class="barsep"></span>
               <span class="seg" id="kl-view" title="观察档位：一键显示最近 N 根">
@@ -119,7 +121,7 @@
               <button class="cbtn zbtn" id="kl-vreset" title="重置视图">⟲</button>
               <button class="cbtn" id="kl-range" title="框选：左键拖一段区间，统计涨跌幅 / 量额 / 资金，并同步到右侧资金卡">框选</button>
               <button class="cbtn" id="kl-measure" title="测距：单击按光标价格落点（起点/终点）；在 K 线上双击则自动吸附该根的最高点或最低点；ESC 一次清线、再按一次退出">测距</button>
-              <button class="cbtn" id="kl-train" title="训练模式：隐藏未来K线，从指定日期起一根根往后推，记录盘中买入并算持仓浮盈">训练</button>
+              <button class="cbtn" id="kl-train" title="训练模式：打开面板后点任意 K 线选取起点，逐根推进并记录买入、计算持仓浮盈">训练</button>
               <label class="cbtn kl-radio" id="kl-pick-mode" title="单选K线：勾选后左键点击一根K线选中单根，联动右侧当日资金卡（与框选互斥）">
                 <input type="checkbox" id="kl-pick-mode-cb"><span class="rdot"></span>单选
               </label>
@@ -152,18 +154,17 @@
               <div class="ktrain" id="kl-train-panel" hidden>
                 <div class="kt-h" title="按住标题拖动可移动浮层">
                   <b>训练模式</b><span class="kt-sub" id="kt-status"></span>
-                  <button class="kt-archbtn" id="kt-arch" title="训练存档：翻看操作记录 / 复盘 / 改名 / 删除">存档</button>
-                  <button class="kt-archbtn kt-endbtn" id="kt-end" title="结束本次训练：可选择存档，存档后可复盘">结束</button>
+                  <button class="kt-archbtn" id="kt-arch" title="训练存档：翻看快照 / 复盘 / 改名 / 删除">存档</button>
+                  <button class="kt-archbtn kt-endbtn" id="kt-end" title="结束训练：清空本次进度回到选起点（已存快照不受影响）">结束</button>
                   <button class="kt-fold" id="kt-fold" title="折叠 / 展开详细设置" aria-label="折叠">⌃</button>
                   <button class="kt-x" id="kt-x" title="收起（训练进度与买入记录本地保留）" aria-label="收起">✕</button>
                 </div>
                 <div class="kt-setup" id="kt-setup">
                   <label class="kt-date"><span>开始日期</span><input type="date" id="kt-start"></label>
                   <div class="kt-btns">
-                    <button class="cbtn on" id="kt-begin">开始训练</button>
-                    <button class="cbtn" id="kt-here" title="以当前图表视图最后一根作为起点">按当前视图开始</button>
+                    <button class="cbtn on" id="kt-begin">开始</button>
                   </div>
-                  <div class="kt-hint">只显示到当前这根K线，未来数据全部隐藏；切到周K/月K可整根推进。</div>
+                  <div class="kt-hint">默认从当前视图最后一根开始；也可以直接点任意 K 线选取起点，或改日期。开始后未来数据全部隐藏，切到周K/月K可整根推进。</div>
                 </div>
                 <div class="kt-run" id="kt-run" hidden>
                   <div class="kt-pos"><span id="kt-pos"></span><b id="kt-date"></b>
@@ -191,13 +192,52 @@
                   <div class="kt-sig" id="kt-sig"></div>
                   <div class="kt-dd" id="kt-dd" title="训练起点 / 逻辑改写起点 → 当前K线最低点的涨跌幅，以及起点以来的最大反弹"></div>
                   <div class="kt-addhint" id="kt-addhint" hidden></div>
-                  <button type="button" class="kt-warn" id="kt-warn" hidden title="账户涨幅超过5%：点这里卖出一半持仓"></button>
+                  <button type="button" class="kt-warn" id="kt-warn" hidden title="持仓涨幅超过刻度：点这里卖出一半股数"></button>
                   <button type="button" class="kt-warn" id="kt-warn2" hidden title="持仓盈利超过10%：点这里一键清仓"></button>
-                  <!-- 建仓阶梯价：建仓价 ± 刻度 自动算出加仓 / 减仓价，点一行回填成交价 -->
-                  <div class="kt-lad" id="kt-lad" title="按建仓价与刻度自动算出：跌一格=加仓价，涨一格=减仓价；点一行把成交价填成该价位"></div>
+                  <button type="button" class="kt-warn" id="kt-warn3" hidden title="涨过一波后跌回建仓价：点这里按接回比例买回"></button>
+                  <!-- 建仓阶梯价：以最近一次建仓价为基准 ± 刻度 自动算出加仓 / 减仓价，点一行回填成交价 -->
+                  <div class="kt-lad" id="kt-lad" title="以最近一次建仓价为基准：跌一格=加仓价，涨一格=减仓价；点一行把成交价填成该价位。图上每轮建仓画三根线（建仓价 / 减仓线 / 现价），第 2、3 次建仓自动换色"></div>
+                  <!-- 买入 / 卖出：表单收进弹框，面板只留两个按钮，避免浮层过高 -->
+                  <div class="kt-act">
+                    <button type="button" class="kt-actbtn buy" id="kt-open-buy" title="买入：按金额下单，默认接回上次卖出的金额">买入</button>
+                    <button type="button" class="kt-actbtn sell" id="kt-open-sell" title="卖出：按股数 / 一半 / 清仓">卖出</button>
+                  </div>
+                  <details class="kt-set">
+                    <summary>资金 / 仓位</summary>
+                    <div class="kt-funds">
+                      <label><span>初始资金</span><input id="kt-cap" type="number" step="10000" min="0" value="1000000" inputmode="numeric"></label>
+                      <label title="首次建仓占总资产比例"><span>建仓</span><input id="kt-pos-pct" type="number" step="1" min="1" max="100" value="10" inputmode="numeric"><i>%</i></label>
+                      <label title="跌回建仓价时按首次建仓金额的百分比买回"><span>接回</span><input id="kt-back-pct" type="number" step="10" min="10" max="100" value="50" inputmode="numeric"><i>%</i></label>
+                    </div>
+                  </details>
+                  <div class="kt-list" id="kt-list"></div>
+                </div>
+              </div>
+              <!-- 训练买入 / 卖出弹框：与面板共用同一批输入框（id 不变），只切换显示 -->
+              <div class="kt-mask kt-trade" id="kt-trade" hidden>
+                <div class="kt-box kt-trade-box" role="dialog" aria-modal="true" aria-labelledby="kt-trade-t">
+                  <div class="kt-box-h">
+                    <b id="kt-trade-t">买入</b>
+                    <span class="kt-trade-d" id="kt-trade-d"></span>
+                    <button class="kt-trade-x" id="kt-trade-x" title="关闭（Esc）" aria-label="关闭">✕</button>
+                  </div>
+                  <!-- 买入：按金额下单；默认「接回上次卖出的金额」 -->
+                  <div id="kt-trade-buy">
+                    <div class="kt-trade-hint" id="kt-buyhint"></div>
+                    <div class="kt-fields">
+                      <label><span>价格</span><input id="kt-price" type="number" step="0.001" min="0" inputmode="decimal"></label>
+                      <label><span>金额</span><input id="kt-amt" type="number" step="1000" min="0" placeholder="自动" inputmode="decimal"><i>元</i></label>
+                    </div>
+                    <div class="kt-chips" id="kt-amt-chips" title="快速填入买入金额（元）；「现金」= 可用现金全部"></div>
+                    <div class="kt-qty-amt" id="kt-qty-amt"></div>
+                    <div class="kt-buyrow">
+                      <input id="kt-note" type="text" placeholder="备注（选填）" autocomplete="off">
+                      <button class="kt-buybtn" id="kt-buy">买入 · <span id="kt-buy-date">--</span></button>
+                    </div>
+                  </div>
                   <!-- 卖出：默认按「上次买入股数的一半」算，也可按股数 / 清仓 -->
-                  <div class="kt-sec">
-                    <div class="kt-sec-h"><b>卖出</b><span id="kt-sellhint"></span></div>
+                  <div id="kt-trade-sell" hidden>
+                    <div class="kt-trade-hint" id="kt-sellhint"></div>
                     <div class="kt-sellrow">
                       <label class="kt-sqty"><span>股数</span>
                         <input id="kt-sellqty" type="number" step="100" min="0" placeholder="一半" inputmode="numeric">
@@ -215,28 +255,6 @@
                       <button class="kt-sellbtn" id="kt-close" title="按当前价格清空全部持仓">一键平仓</button>
                     </div>
                   </div>
-                  <!-- 买入：按金额下单；默认「接回上次卖出的金额」 -->
-                  <div class="kt-sec">
-                    <div class="kt-sec-h"><b>买入</b><span id="kt-buyhint"></span></div>
-                    <div class="kt-fields">
-                      <label><span>价格</span><input id="kt-price" type="number" step="0.001" min="0" inputmode="decimal"></label>
-                      <label><span>金额</span><input id="kt-amt" type="number" step="1000" min="0" placeholder="自动" inputmode="decimal"><i>元</i></label>
-                    </div>
-                    <div class="kt-chips" id="kt-amt-chips" title="快速填入买入金额（元）；「现金」= 可用现金全部"></div>
-                    <div class="kt-qty-amt" id="kt-qty-amt"></div>
-                    <div class="kt-buyrow">
-                      <input id="kt-note" type="text" placeholder="备注（选填）" autocomplete="off">
-                      <button class="kt-buybtn" id="kt-buy">买入 · <span id="kt-buy-date">--</span></button>
-                    </div>
-                  </div>
-                  <details class="kt-set">
-                    <summary>资金 / 仓位</summary>
-                    <div class="kt-funds">
-                      <label><span>初始资金</span><input id="kt-cap" type="number" step="10000" min="0" value="1000000" inputmode="numeric"></label>
-                      <label><span>仓位</span><input id="kt-pos-pct" type="number" step="1" min="1" max="100" value="5" inputmode="numeric"><i>%</i></label>
-                    </div>
-                  </details>
-                  <div class="kt-list" id="kt-list"></div>
                 </div>
               </div>
               <div class="empty" id="kl-empty" style="display:none">
@@ -565,6 +583,8 @@
       <div class="tp-status"><b class="tp-scope">核心标名单</b><span>每个合格板块最多 4 只</span>
         <span id="cp-empty" class="tp-meta"></span></div>
       <div class="tp-table" id="cp-wrap" aria-label="核心标名单"></div>
+      <div class="tp-status"><b class="tp-scope">每日结果</b><span>每个已完成交易日的入选情况，点一行回看当天</span></div>
+      <div class="tp-table" id="cp-daily" aria-label="每日核心标结果"></div>
       <details class="tp-help"><summary>优选板块与入选依据</summary><div id="cp-selected"></div></details>
       <details class="tp-help"><summary>板块筛选过程 · 全部板块</summary>
         <div class="seg" id="cp-kinds"><button class="on" data-kind="行业">行业</button><button data-kind="题材">题材</button><button data-kind="地域">地域</button></div>
@@ -582,11 +602,17 @@
       <div class="etf-layout">
         <aside class="etf-quant" id="etf-quant" aria-label="ETF 涨跌逻辑量化汇总"></aside>
         <div class="etf-main">
-          <div class="etf-tabs" id="etf-tabs" role="tablist" aria-label="ETF 分组">
-            <button class="etf-tab on" data-group="rice" role="tab" aria-selected="true">饭钱 <em>33</em></button>
-            <button class="etf-tab" data-group="veg" role="tab" aria-selected="false">菜钱 <em>29</em></button>
-            <button class="etf-tab" data-group="wine" role="tab" aria-selected="false">酒钱 <em>8</em></button>
+          <div class="etf-tabbar">
+            <div class="etf-tabs" id="etf-tabs" role="tablist" aria-label="ETF 分组">
+              <button class="etf-tab on" data-group="rice" role="tab" aria-selected="true">饭钱 <em>33</em></button>
+              <button class="etf-tab" data-group="veg" role="tab" aria-selected="false">菜钱 <em>29</em></button>
+              <button class="etf-tab" data-group="wine" role="tab" aria-selected="false">酒钱 <em>8</em></button>
+            </div>
+            <div class="etf-dkx" id="etf-dkx" role="group" aria-label="DKX 金叉过滤">
+              <span class="etf-dkx-lb">DKX 金叉</span>
+            </div>
           </div>
+          <div class="etf-sigbar" id="etf-signals" role="group" aria-label="二级信号过滤（可多选，同时满足）"></div>
           <div class="tp-status"><span id="etf-status" role="status" aria-live="polite"></span>
             <span id="etf-meta" class="tp-meta"></span></div>
           <div class="tp-table" id="etf-wrap" aria-label="ETF 涨跌逻辑明细" aria-busy="false"></div>
@@ -594,12 +620,75 @@
             <p>拐点取「日内最高 / 最低价」所在的那根日 K；上一段的终点与下一段的起点是同一个拐点、同一个价。
               低点 → 高点涨幅超过 10% 才计一段有效上涨；随后回撤不足 10%，原上涨逻辑继续有效（页面上标「10% 内 · 不否定」）。
               下跌段同理。8%~10% 的反向波动只记灰线，不算失效。<br>
+              <b>同日也算</b>：单根 K 线内低点 → 高点（或高点 → 低点）走满 10%，同样算一段，不要求跨天；
+              日内先后按开收盘方向还原（收盘 ≥ 开盘 = 先低后高）。<br>
               「段内极值」= 本轮波段起点 → 段内最高/最低价；「当前幅度」= 起点 → 最新价（盘中为实时价）；
               「反向回撤」= 段内极值 → 最新价，只有超过 10% 才否定原逻辑。<br>
-              「全历史最大涨幅/跌幅」= 该 ETF 上市以来**所有日线**的极值：任一低点 → 之后最高点 / 任一高点 → 之后最低点（即历史最大回撤），不按 10% 切段。<br>
-              日线口径：优先后复权（hfq）；源站无复权序列的标的退回不复权裸价（明细里标「不复权」）。
+              <b>「右侧」</b>是独立标记：DKX 已在 MADKX 上方（趋势确认，可视为右侧交易），
+              与上面的 10% 波段逻辑互不影响；DKX 下穿后标记自动消失。<br>
+              表格右上角的 <b>「DKX 金叉」</b>分类按金叉新鲜度（今日 / 3 日内 / 10 日内 / 30 日内 / 无金叉）过滤明细，
+              只影响右侧表格，不改变左侧量化汇总。下方 <b>「二级过滤」</b>可多选（MACD 红柱 / KD 金叉），
+              勾选项之间为「同时满足」，并与上方 DKX 分类叠加。<br>
+              「对应板块」= ETF 对应的东财行业板块：板块指数由成分股日线等权合成（本地板块快照只有 19 个交易日，算不了历史极值），
+              统计近 3 年最大跌幅（峰→谷，标日期）与板块当前回撤；宽基 / 红利没有单一对应行业，显示「无对应行业」。
+              「回撤分位」= 当前跌幅（上涨逻辑看段内高点回撤、下跌逻辑看起点至今）在历史全部有效下跌段中的百分位，分位越高说明这次跌得越接近历史极值。<br>
+              日线口径：优先前复权（qfq）；源站无复权序列的标的退回不复权裸价（明细里标「不复权」）。
               数据不写 DuckDB，缓存于 data/etf_updown.json。</p></details>
         </div>
+      </div>
+    </section>
+
+    <!-- ═══════════ 策略回测 ═══════════ -->
+    <section class="page" id="page-bt">
+      <div class="tp-head"><h2>ETF 策略回测</h2>
+        <span class="tp-sub">小概率回撤建仓 · 空间加仓 + 5% 套利 · 100 万单账户 · 最多同时 2 只 · 无止损</span>
+        <span class="sp"></span>
+        <button class="hbtn" id="bt-refresh">重跑</button></div>
+      <div class="bt-wrap" id="bt-wrap" aria-busy="false">
+        <div class="tp-status"><span id="bt-status" role="status" aria-live="polite"></span>
+          <span id="bt-meta" class="tp-meta">回测在服务器上跑，不写库、不影响行情数据</span></div>
+        <div class="bt-panel">
+          <div class="bt-panel-h"><b>现在是否符合</b><span class="bt-legend" id="bt-signote"></span></div>
+          <div class="bt-sig" id="bt-signals"></div>
+        </div>
+
+        <div class="bt-cards" id="bt-cards"></div>
+        <div class="bt-panel">
+          <div class="bt-panel-h"><b>资金曲线</b><span id="bt-legend" class="bt-legend"></span></div>
+          <div id="bt-curve" class="bt-curve"></div>
+        </div>
+        <div class="bt-panel">
+          <div class="bt-panel-h"><b>逐笔成交</b><span id="bt-trades-n" class="bt-legend"></span></div>
+          <div class="tp-table" id="bt-trades" aria-label="逐笔成交"></div>
+        </div>
+        <div class="bt-panel">
+          <div class="bt-panel-h"><b>回合（建仓 → 清仓）</b><span id="bt-rounds-n" class="bt-legend"></span></div>
+          <div class="tp-table" id="bt-rounds" aria-label="回测回合"></div>
+        </div>
+        <div class="bt-panel">
+          <div class="bt-panel-h"><b>分标的</b><span id="bt-etfs-n" class="bt-legend"></span></div>
+          <div class="tp-table" id="bt-etfs" aria-label="分标的回测明细"></div>
+        </div>
+        <details class="tp-help"><summary>策略规则与真实性校验（建议先看）</summary>
+          <p><b>建仓</b>：现价距「最近波段高点」的回撤达到该 ETF 的小概率阈值时，买入 10 万（100 万的 10%）。
+            「小概率阈值」= 历史上 10% 有效波段的下跌段里，跌幅 ≥ T 的段数占比 ≤ 5% 的最小 T（20%~60%，5% 一档）；
+            例如中国船舶的历史最大跌幅约 39%，则阈值落在 40% 附近。<br>
+            <b>空间加仓（第二次）</b>：跌破建仓价 ×0.95 买 5 万（每轮一次）。<br>
+            <b>空间加仓（第三次）</b>：进入「绝对小概率区间」（回撤 ≥35%，且至少比建仓阈值深 5 个点）后，
+            每再跌 1% 买 1 万，累计加满 10 万；只在持仓成本浮亏 &gt;7% 时加，把成本压在 -7% 以内（即「跌一加一」）。<br>
+            <b>套利</b>：涨到建仓价 ×1.05，卖出<b>底仓的一半股数</b>；回落到建仓价，按同样股数买回（约 5 万）；
+            再涨 5% 再卖，循环做——股数不变，每次赚同一批股数的差价。
+            套利与空间加仓互不干扰（加仓不改变套利股数，套利不改变底仓与加仓的持仓结构）。<br>
+            <b>清仓</b>：涨到建仓价 ×1.10 全部卖出。全程无止损。<br>
+            <b>仓位约束</b>：最多同时持有 2 只，两只都占用时新信号直接跳过（不排队）；同一标的清仓后可以再次建仓。<br>
+            <b>成交与费用</b>：限价触发（盘中触及即算），跳空时不优于开盘价；佣金万二、单笔最低 5 元；
+            A 股 ETF 实行 T+1，当日买入的股数当日不能卖；套利卖与接回不在同一天完成
+            （避免同一根日线里先卖后买两头都成交的过分乐观）。<br>
+            <b>无未来函数</b>：阈值只用「当日之前」已完成的下跌段计算，波段高点也取前一日收盘时的高点，
+            不会用当天才确认的下跌段或新高来反推当天信号。资金曲线按每日收盘价盯市（含浮亏），
+            所以「已平仓胜率 100%」不等于稳赚——没等到 +10% 的回合会长期占用仓位，浮亏计入回撤与盈亏比。<br>
+            <b>数据</b>：复用 ETF 逻辑页日线（前复权优先，源站无复权序列退回裸价），不写 DuckDB；
+            结果缓存 10 分钟，点「重跑」强制重算。基准为上证50ETF 同期买入持有。</p></details>
       </div>
     </section>
 
@@ -685,10 +774,12 @@
       </div>
       <div class="mon-tabs" role="tablist" aria-label="监控范围">
         <button class="hbtn on" id="mon-tab-tasks" role="tab" data-monitor-tab="tasks" aria-selected="true" aria-controls="mon-task-panel">监控任务</button>
+        <button class="hbtn" id="mon-tab-resonance" role="tab" data-monitor-tab="resonance" aria-selected="false" aria-controls="mon-resonance-panel">共振选股</button>
         <button class="hbtn" id="mon-tab-stock" role="tab" data-monitor-tab="stock" aria-selected="false" aria-controls="mon-stock-panel">个股监控</button>
         <button class="hbtn" id="mon-tab-strategy" role="tab" data-monitor-tab="strategy" aria-selected="false" aria-controls="mon-strategy-panel">全市场策略</button>
       </div>
       <div class="panel mon-panel" id="mon-task-panel" role="tabpanel" aria-labelledby="mon-tab-tasks"></div>
+      <div class="panel mon-panel" id="mon-resonance-panel" role="tabpanel" aria-labelledby="mon-tab-resonance" style="display:none"></div>
       <div class="panel mon-panel" id="mon-stock-panel" role="tabpanel" aria-labelledby="mon-tab-stock">
         <div class="phead2">
           <h3>监控列表</h3>
@@ -751,10 +842,11 @@
       <a data-page="mainforce"><span data-ic="force" data-sz="21"></span><span>主力军情</span></a>
       <a data-page="motion"><span data-ic="lightning" data-sz="21"></span><span>主力动向</span></a>
       <a data-page="chase"><span data-ic="rocket" data-sz="21"></span><span>涨停追击</span></a>
-      <a data-page="monitor"><span data-ic="bell" data-sz="21"></span><span>监控</span></a>
       <a data-page="sectors"><span data-ic="squares-four" data-sz="21"></span><span>板块</span></a>
       <a data-page="corepicks"><span data-ic="target" data-sz="21"></span><span>核心标</span></a>
+      <a data-page="monitor"><span data-ic="bell" data-sz="21"></span><span>监控</span></a>
       <a data-page="etfupdown"><span data-ic="chart-line" data-sz="21"></span><span>ETF 逻辑</span></a>
+      <a data-page="bt"><span data-ic="chart-line-up" data-sz="21"></span><span>策略回测</span></a>
       <a data-page="ai"><span data-ic="ai-sparkle" data-sz="21"></span><span>智能</span></a>
       <a data-page="cards"><span data-ic="cards" data-sz="21"></span><span>功能卡片</span></a>
       <a data-page="settings"><span data-ic="gear" data-sz="21"></span><span>设置</span></a>
@@ -829,13 +921,6 @@
     <button class="hbtn" data-close>关闭</button>
     <button class="hbtn primary" id="dt-watch" data-ic="star" data-sz="12">加入自选</button>
   </div>
-</div>
-
-<div class="modal" id="modal-hday">
-  <div class="mhead"><h3 id="hd-title">当日分时</h3><span class="sp"></span>
-    <button class="mclose" data-close><span data-ic="x" data-sz="13"></span></button></div>
-  <p class="mdesc" id="hd-desc">5 分钟粒度 · 与 K 线同复权口径</p>
-  <div id="hd-chart" style="position:relative;height:min(58vh,420px)"></div>
 </div>
 
 <div class="modal" id="modal-add">

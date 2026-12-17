@@ -31,7 +31,7 @@ interface ReqOpts {
   raw?: boolean;
 }
 
-async function req<T>(path: string, init?: ReqOpts): Promise<T> {
+export async function req<T>(path: string, init?: ReqOpts): Promise<T> {
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -495,7 +495,8 @@ export interface RotationBlock { key: string; name: string; category: string; ch
 export interface RotationStock { fund_rank?: number; symbol: string; name: string; rank: number; mainboard: boolean; change_rate: number | null; main: RotationMoney; sources: { code: string; name: string; category: string; change_rank: number }[] }
 export interface RotationRun { id: string; date: string; created_at: string; trigger: string; status: string; message: string }
 export interface RotationResult extends RotationRun { groups?: {block:RotationBlock;items:RotationStock[];eligible_stocks:number}[]; items: RotationStock[]; selected_blocks: RotationBlock[]; candidates: RotationBlock[]; note: string; previous_date: string | null; previous_available: boolean; eligible_stocks: number; excluded_stock_records: number }
-export interface RotationResponse { result: RotationResult | null; latest_attempt: RotationRun | null; history: string[]; runs: RotationRun[] }
+export interface RotationDay { date: string; blocks: number | null; items: number | null }
+export interface RotationResponse { result: RotationResult | null; latest_attempt: RotationRun | null; history: string[]; daily: RotationDay[]; runs: RotationRun[] }
 export const corepicksApi = {
   runRotation: (date?: string) => req(`/corepicks/rotation/run${date ? `?date=${encodeURIComponent(date)}` : ""}`, {method:"POST"}),
   rotation: (date?: string) => req<RotationResponse>(`/corepicks/rotation${date ? `?date=${encodeURIComponent(date)}` : ""}`),

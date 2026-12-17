@@ -13,7 +13,8 @@ import { initPanorama, loadPanorama } from "./pages/panview";
 import { initMainforce, loadMainforce } from "./pages/mainforce";
 import { loadMotion } from "./pages/motion";
 import { loadChase } from "./pages/chase";
-import { loadEtfUpdown } from "./pages/etf";
+import { loadEtfUpdown, prefetchEtfUpdown } from "./pages/etf";
+import { initBacktest, loadBacktest } from "./pages/bt";
 import { initWatchlist, renderWatchlist } from "./pages/watchlist";
 import { initTargets, loadTargets } from "./pages/targets";
 import { initMonitor, loadMonitor } from "./pages/monitor";
@@ -29,7 +30,7 @@ import { initWatchPanel } from "./watch";
 
 const loaded = { watchlist: false, sectors: false, corepicks: false };
 /** 手机底栏「更多」抽屉里的页面：当前页在其中时，更多按钮保持高亮 */
-const MORE_PAGES = ["mainforce", "motion", "chase", "sectors", "corepicks", "monitor", "etfupdown", "ai", "cards", "settings"];
+const MORE_PAGES = ["mainforce", "motion", "chase", "sectors", "corepicks", "monitor", "etfupdown", "bt", "ai", "cards", "settings"];
 
 /** 手机搜索页的来路：返回时回到这一页（搜索页本身不记入） */
 let searchFrom = "market";
@@ -54,6 +55,7 @@ function goPage(p: string): void {
   if (p === "sectors" && !loaded.sectors) { loaded.sectors = true; void loadSectors(); }
   if (p === "corepicks" && !loaded.corepicks) { loaded.corepicks = true; initCorepicks(); }
   if (p === "etfupdown") void loadEtfUpdown();
+  if (p === "bt") loadBacktest();
   if (p === "cards") renderCards();
   if (p === "mcards") renderRight();      // 手机版卡片页：进入时重画右侧卡片
 }
@@ -289,6 +291,7 @@ function boot(): void {
   initMonitor();
   initSectors();
   initCards();
+  initBacktest();
   initSettings();
   initAi();                   // 智能页：问股对话（规则模式零依赖，配模型后自动升级）
   initQuickAsk();             // 右下角快速问股浮框（任意页面可唤起，自动带当前标的）
@@ -394,6 +397,9 @@ function boot(): void {
   // 不再回放上次标的 —— 首页定位要稳定，个股从搜索/自选/板块进，
   // 否则上次随手看的票会把首页顶掉。
   void openStock({ symbol: "000001.SH", name: "上证指数" });
+
+  // ETF 逻辑页预取：首屏稳定后后台把整页数据算好缓存，点开直接出表，不再显示读取提示
+  window.setTimeout(() => prefetchEtfUpdown(), 1200);
 
   // 带令牌启动：恢复会话 + 云设置拉取（静默，失败保持本地态）
   if (getToken()) {

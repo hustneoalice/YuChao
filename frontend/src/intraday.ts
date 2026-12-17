@@ -52,24 +52,84 @@ function sessionMinute(date: string): number | null {
 const font = (size: number, weight = 400): string =>
   `${weight} ${size}px -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif`;
 
-interface Pt { m: number; date: string; price: number; avg: number | null; vol: number; chg: number }
+interface Pt {
+  m: number; date: string; price: number; avg: number | null; vol: number; chg: number;
+  high: number; low: number;
+}
 interface Box {
   w: number; h: number; plotL: number; plotR: number; plotT: number; plotB: number;
   volT: number; volB: number; leftW: number; rightW: number; plotW: number;
+  macd: boolean; macdT: number; macdB: number;
+  kd: boolean; kdT: number; kdB: number;
 }
 
-function measure(w: number, h: number): Box {
+function measure(w: number, h: number, macd = false, kd = false): Box {
   const leftW = w < 360 ? 48 : 54;
   const rightW = w < 360 ? 50 : 58;
   const plotL = leftW, plotR = w - rightW;
   const xAxisH = 20;
-  const volH = Math.round(Math.min(110, Math.max(44, (h - xAxisH) * 0.26)));
+  const area = h - xAxisH;
+  const volH = Math.round(Math.min(110, Math.max(44, area * 0.26)));
   const gap = 16;
+  const subs = (macd ? 1 : 0) + (kd ? 1 : 0);
+  // 两个副图同时开时压矮一些，把高度让给主图；只开一个时沿用原尺寸
+  const subH = subs
+    ? Math.round(Math.min(subs > 1 ? 76 : 96, Math.max(subs > 1 ? 46 : 58, area * (subs > 1 ? 0.16 : 0.24))))
+    : 0;
   const plotT = 10;
-  const plotB = Math.max(plotT + 60, h - xAxisH - volH - gap - 2);
-  const volT = plotB + gap;
+  const plotB = Math.max(plotT + 60, h - xAxisH - volH - gap - 2 - subs * (subH + gap));
+  let y = plotB + gap;
+  const macdT = y;
+  const macdB = macd ? macdT + subH : macdT;
+  if (macd) y = macdB + gap;
+  const kdT = y;
+  const kdB = kd ? kdT + subH : kdT;
+  if (kd) y = kdB + gap;
+  const volT = y;
   const volB = h - xAxisH;
-  return { w, h, plotL, plotR, plotT, plotB, volT, volB, leftW, rightW, plotW: plotR - plotL };
+  return { w, h, plotL, plotR, plotT, plotB, volT, volB, leftW, rightW,
+    plotW: plotR - plotL, macd, macdT, macdB, kd, kdT, kdB };
+}
+
+/* ── 分时 MACD(12,26,9)：按分钟收盘价计算，与 K 线 MACD 同口径 ── */
+interface MacdPoint { dif: number; dea: number; hist: number }
+
+function emaOf(vals: number[], n: number): number[] {
+  const k = 2 / (n + 1);
+  const out: number[] = [];
+  let e = vals[0] ?? 0;
+  vals.forEach((v, i) => {
+    e = i === 0 ? v : v * k + e * (1 - k);
+    out.push(e);
+  });
+  return out;
+}
+
+function macdOf(vals: number[]): MacdPoint[] {
+  if (!vals.length) return [];
+  const fast = emaOf(vals, 12), slow = emaOf(vals, 26);
+  const dif = fast.map((v, i) => v - slow[i]);
+  const dea = emaOf(dif, 9);
+  return dif.map((v, i) => ({ dif: v, dea: dea[i], hist: 2 * (v - dea[i]) }));
+}
+
+/* ── 分时 KD(9,3,3)：RSV 取分钟最高/最低，K/D 做 SMA 平滑，与 K 线 KD 同口径 ── */
+interface KdPoint { k: number | null; d: number | null }
+
+function kdOf(pts: Pt[], n = 9, m1 = 3, m2 = 3): KdPoint[] {
+  let k = 50, d = 50;
+  return pts.map((p, i) => {
+    if (i < n - 1) return { k: null, d: null };
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - n + 1; j <= i; j++) {
+      hh = Math.max(hh, pts[j].high);
+      ll = Math.min(ll, pts[j].low);
+    }
+    const rsv = hh === ll ? 50 : ((p.price - ll) / (hh - ll)) * 100;
+    k = ((m1 - 1) * k + rsv) / m1;
+    d = ((m2 - 1) * d + k) / m2;
+    return { k, d };
+  });
 }
 
 /** 横轴刻度按可用宽度降档，避免 5 字符时间标签重叠 */
@@ -111,7 +171,7 @@ function yyMMdd(d: string): string {
   return parts.length >= 3 ? `${parts[0].slice(-2)}/${parts[1]}/${parts[2].slice(0, 2)}` : d;
 }
 
-export function createIntraday(el: HTMLElement): IntradayHandle {
+export function createIntraday(el: HTMLElement, opts: { macd?: boolean; kd?: boolean } = {}): IntradayHandle {
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block";
   const tip = document.createElement("div");
@@ -126,6 +186,9 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
   let hoverIdx: number | null = null;
   let cssW = 0;
   let cssH = 0;
+  /** 副图开关：面板过矮（<300）时退回纯分时 + 量柱，避免价格区被挤没 */
+  const showMacd = (): boolean => !!opts.macd && cssH >= 300;
+  const showKd = (): boolean => !!opts.kd && cssH >= 300;
 
   const palette = () => ({
     up: cssv("--up") || "#FF453A",
@@ -137,6 +200,8 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
     sep: cssv("--border") || "#2B2B2F",
     neutral: "#757575",
     avg: cssv("--intra-avg") || "#2E6BD6",
+    accent: cssv("--accent") || "#FF9F43",
+    kd: "#4DD0E1",
     fillTop: cssv("--intra-fill-top") || "rgba(64,110,161,.28)",
     fillBot: cssv("--intra-fill-bottom") || "rgba(64,110,161,.02)",
   });
@@ -150,9 +215,11 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
       const m = sessionMinute(b.date);
       if (m == null || b.close == null || !isFinite(b.close)) continue;
       const avg = b.avg != null && b.has_avg !== false && isFinite(b.avg) ? b.avg : null;
+      const high = b.high != null && isFinite(b.high) && b.high > 0 ? b.high : b.close;
+      const low = b.low != null && isFinite(b.low) && b.low > 0 ? b.low : b.close;
       pts.push({
         m, date: b.date, price: b.close, avg, vol: Math.max(0, b.volume ?? 0),
-        chg: prev ? b.close - prev : 0,
+        chg: prev ? b.close - prev : 0, high, low,
       });
     }
     return { pts, prev };
@@ -163,7 +230,7 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
     const w = cssW, h = cssH;
     if (!w || !h) return;
     const pd = priceDigits(series?.symbol);   // ETF 价格轴保留三位小数
-    const box = measure(w, h);
+    const box = measure(w, h, showMacd(), showKd());
     ctx.clearRect(0, 0, w, h);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -282,12 +349,102 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
     ctx.stroke();
     ctx.restore();
 
+    /* ── 分时 MACD(12,26,9)：价格区下方第一个副图 ── */
+    const barW = Math.max(1, (box.plotW / DOMAIN_MAX) * 0.74);
+    let macdPts: MacdPoint[] | null = null;
+    if (box.macd || box.kd) {
+      ctx.strokeStyle = c.sep; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(box.plotL, box.plotB + 4.5); ctx.lineTo(box.plotR, box.plotB + 4.5); ctx.stroke();
+    }
+    if (box.macd) {
+      macdPts = macdOf(pts.map((p) => p.price));
+      const mh = box.macdB - box.macdT;
+      const mid = (box.macdT + box.macdB) / 2;
+      let mx = 0;
+      for (const q of macdPts) mx = Math.max(mx, Math.abs(q.dif), Math.abs(q.dea), Math.abs(q.hist));
+      if (!(mx > 0)) mx = 1e-6;
+      const yOfV = (v: number): number => mid - (v / mx) * (mh / 2) * 0.92;
+      const zero = yOfV(0);
+      ctx.setLineDash([2, 3]); ctx.strokeStyle = c.grid;
+      ctx.beginPath(); ctx.moveTo(box.plotL, box.macdT); ctx.lineTo(box.plotR, box.macdT);
+      ctx.moveTo(box.plotL, box.macdB); ctx.lineTo(box.plotR, box.macdB); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = c.sep;
+      ctx.beginPath(); ctx.moveTo(box.plotL, zero); ctx.lineTo(box.plotR, zero); ctx.stroke();
+      ctx.globalAlpha = 0.85;
+      for (let i = 0; i < macdPts.length; i++) {
+        const q = macdPts[i];
+        const x = xOf(pts[i].m), y = yOfV(q.hist);
+        ctx.fillStyle = q.hist >= 0 ? c.up : c.down;
+        ctx.fillRect(x - barW / 2, Math.min(zero, y), barW, Math.max(1, Math.abs(zero - y)));
+      }
+      ctx.globalAlpha = 1;
+      const curve = (get: (q: MacdPoint) => number, color: string, lw: number): void => {
+        ctx.strokeStyle = color; ctx.lineWidth = lw;
+        ctx.beginPath();
+        macdPts!.forEach((q, i) => {
+          const x = xOf(pts[i].m), y = yOfV(get(q));
+          i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+        });
+        ctx.stroke();
+      };
+      curve((q) => q.dif, c.text, 1.1);
+      curve((q) => q.dea, c.accent, 1);
+      ctx.font = font(9.5); ctx.fillStyle = c.faint;
+      ctx.textAlign = "right";
+      ctx.fillText(mx.toFixed(pd), box.plotL - 5, yOfV(mx));
+      ctx.fillText((-mx).toFixed(pd), box.plotL - 5, yOfV(-mx));
+      ctx.textAlign = "left";
+      ctx.fillText(mx.toFixed(pd), box.plotR + 5, yOfV(mx));
+      ctx.fillText((-mx).toFixed(pd), box.plotR + 5, yOfV(-mx));
+      ctx.fillText("MACD(12,26,9)", box.plotL + 4, box.macdT + 9);
+    }
+
+    /* ── 分时 KD(9,3,3)：固定 0~100 轴，80/20 超买超卖参考线 ── */
+    if (box.kd) {
+      const kdPts = kdOf(pts);
+      const kh = box.kdB - box.kdT;
+      const yOfK = (v: number): number => box.kdB - (v / 100) * kh;
+      if (box.macd) {
+        ctx.strokeStyle = c.sep; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(box.plotL, box.macdB + 4.5); ctx.lineTo(box.plotR, box.macdB + 4.5); ctx.stroke();
+      }
+      ctx.setLineDash([2, 3]); ctx.strokeStyle = c.grid;
+      ctx.beginPath(); ctx.moveTo(box.plotL, box.kdT); ctx.lineTo(box.plotR, box.kdT);
+      ctx.moveTo(box.plotL, box.kdB); ctx.lineTo(box.plotR, box.kdB); ctx.stroke();
+      ctx.font = font(9.5); ctx.fillStyle = c.faint;
+      for (const v of [80, 20]) {
+        const y = yOfK(v);
+        ctx.beginPath(); ctx.moveTo(box.plotL, y); ctx.lineTo(box.plotR, y); ctx.stroke();
+        ctx.textAlign = "right"; ctx.fillText(String(v), box.plotL - 5, y);
+        ctx.textAlign = "left"; ctx.fillText(String(v), box.plotR + 5, y);
+      }
+      ctx.setLineDash([]);
+      const kdCurve = (get: (q: KdPoint) => number | null, color: string, lw: number): void => {
+        ctx.strokeStyle = color; ctx.lineWidth = lw;
+        ctx.beginPath();
+        let started = false;
+        kdPts.forEach((q, i) => {
+          const v = get(q);
+          if (v == null) return;
+          const x = xOf(pts[i].m), y = yOfK(v);
+          started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+          started = true;
+        });
+        ctx.stroke();
+      };
+      kdCurve((q) => q.k, c.accent, 1.1);
+      kdCurve((q) => q.d, c.kd, 1);
+      ctx.font = font(9.5); ctx.fillStyle = c.faint; ctx.textAlign = "left";
+      ctx.fillText("KD(9,3,3)", box.plotL + 4, box.kdT + 9);
+    }
+
     /* ── 分钟量柱 VOLFS ── */
     ctx.strokeStyle = c.sep; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(box.plotL, box.plotB + 4.5); ctx.lineTo(box.plotR, box.plotB + 4.5); ctx.stroke();
+    const sepY = (box.kd ? box.kdB : box.macd ? box.macdB : box.plotB) + 4.5;
+    ctx.beginPath(); ctx.moveTo(box.plotL, sepY); ctx.lineTo(box.plotR, sepY); ctx.stroke();
     const vmax = pts.reduce((m, p) => Math.max(m, p.vol), 0);
     const vH = box.volB - box.volT;
-    const barW = Math.max(1, (box.plotW / DOMAIN_MAX) * 0.74);
     if (vmax > 0) {
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
@@ -344,7 +501,7 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
     const { pts, prev } = prepare(series);
     if (!pts.length || !prev) return null;
     const rect = el.getBoundingClientRect();
-    const box = measure(cssW, cssH);
+    const box = measure(cssW, cssH, showMacd(), showKd());
     const x = clientX - rect.left, y = clientY - rect.top;
     if (x < box.plotL || x > box.plotR || y < box.plotT || y > box.volB) return null;
     const m = ((x - box.plotL) / box.plotW) * DOMAIN_MAX;
@@ -364,6 +521,26 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
     if (!p) return;
     const pct = prev ? (p.price - prev) / prev * 100 : 0;
     const cls = pct > 0 ? "up" : pct < 0 ? "down" : "";
+    let macdLine = "";
+    if (showMacd()) {
+      const q = macdOf(pts.map((x) => x.price))[idx];
+      if (q) {
+        const hc = q.hist > 0 ? "up" : q.hist < 0 ? "down" : "";
+        macdLine =
+          `<div class="grp"><span>DIF<b>${q.dif.toFixed(3)}</b></span>` +
+          `<span>DEA<b>${q.dea.toFixed(3)}</b></span>` +
+          `<span>MACD<b class="${hc}">${q.hist.toFixed(3)}</b></span></div>`;
+      }
+    }
+    let kdLine = "";
+    if (showKd()) {
+      const q = kdOf(pts)[idx];
+      if (q?.k != null && q.d != null) {
+        kdLine =
+          `<div class="grp"><span>K<b>${q.k.toFixed(2)}</b></span>` +
+          `<span>D<b>${q.d.toFixed(2)}</b></span></div>`;
+      }
+    }
     tip.innerHTML =
       `<div class="t num">${p.date.slice(5, 10)} ${p.date.slice(11, 16)} · 分时</div>` +
       `<div class="grp">` +
@@ -371,7 +548,7 @@ export function createIntraday(el: HTMLElement): IntradayHandle {
       `<span>涨幅<b class="${cls}">${fmtChg(pct)}%</b></span>` +
       `<span>均价<b>${p.avg == null ? "—" : fmtP(p.avg, series?.symbol)}</b></span>` +
       `<span>量<b>${fmtVol(p.vol)}手</b></span>` +
-      `</div>`;
+      `</div>` + macdLine + kdLine;
     tip.style.display = "block";
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     const left = px + 14 + tw > cssW ? px - tw - 14 : px + 14;

@@ -648,6 +648,19 @@ def _dkx_sql(live_date: Optional[str]) -> str:
         " SELECT symbol, close FROM s ORDER BY symbol, date")
 
 
+def dkx_series(closes: list[float]) -> tuple[list, list]:
+    n, m = _DKX_N, _DKX_M
+    L = len(closes)
+    wsum = n * (n + 1) / 2
+    dkx: list[Optional[float]] = [None] * L
+    for i in range(n - 1, L):
+        dkx[i] = sum(closes[i - j] * (n - j) for j in range(n)) / wsum
+    mad: list[Optional[float]] = [None] * L
+    for i in range(n + m - 2, L):
+        mad[i] = sum(dkx[i - j] for j in range(m)) / m
+    return dkx, mad
+
+
 def dkx_state(closes: list[float]) -> tuple[Optional[int], Optional[int], Optional[bool]]:
     """最近一次 DKX 金叉/死叉距今天数 + 当前是否在 MADKX 上方（0=当日，None=窗口内未出现）。
 
@@ -657,13 +670,7 @@ def dkx_state(closes: list[float]) -> tuple[Optional[int], Optional[int], Option
     L = len(closes)
     if L < n + m - 1:
         return None, None, None
-    wsum = n * (n + 1) / 2
-    dkx: list[Optional[float]] = [None] * L
-    for i in range(n - 1, L):
-        dkx[i] = sum(closes[i - j] * (n - j) for j in range(n)) / wsum
-    mad: list[Optional[float]] = [None] * L
-    for i in range(n + m - 2, L):
-        mad[i] = sum(dkx[i - j] for j in range(m)) / m
+    dkx, mad = dkx_series(closes)
     gold = death = None
     for i in range(n + m - 2, L):
         prev, prev_mad = dkx[i - 1], mad[i - 1]

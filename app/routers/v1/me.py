@@ -1,7 +1,10 @@
 """F04/F10/F11 · 按用户设置端点：偏好 / 自选 / 功能卡 / 大模型 BYOK / 飞书推送。"""
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 
-from ...auth import deps, service, monitor_tasks
+from ...auth import deps, service, monitor_tasks, resonance
+from ...foundation import resonance as rules
 from ...auth.deps import resolve_token
 from ...contracts.auth import (CardsIn, CardsOut, FeishuIn, FeishuOut, LlmIn,
                                LlmOut, LlmTestIn, PrefsIn, PrefsOut, TestOut,
@@ -193,3 +196,53 @@ def update_monitor_task(task_id: str, body: monitor_tasks.TaskIn, user: dict = D
 def delete_monitor_task(task_id: str, user: dict = Depends(_user)):
     monitor_tasks.delete_task(user["id"], task_id)
     return {"ok": True}
+
+
+@router.get('/me/resonance', summary='个人赛道、共振策略及条件目录')
+def resonance_overview(user: dict = Depends(_user), conn=Depends(get_conn)):
+    return resonance.overview(user['id'], conn)
+
+
+@router.get('/me/resonance/live/{key}', summary='共振监控最新计算状态')
+def resonance_live(key: str, user: dict = Depends(_user)):
+    return resonance.live(user['id'],key)
+
+
+@router.get('/me/resonance/events', summary='共振监控信号记录')
+def resonance_events(user: dict = Depends(_user)):
+    return resonance.events(user['id'])
+
+
+@router.post('/me/resonance/scan', summary='按最新日线筛选共振标的')
+def resonance_scan(body: rules.Strategy, user: dict = Depends(_user), conn=Depends(get_conn)):
+    return resonance.scan(user['id'], body, conn)
+
+
+@router.post('/me/resonance/tracks')
+def create_track(body: rules.Track, user: dict = Depends(_user)):
+    return resonance.save(user['id'], 'tracks', body)
+
+
+@router.put('/me/resonance/tracks/{key}')
+def update_track(key: str, body: rules.Track, user: dict = Depends(_user)):
+    return resonance.save(user['id'], 'tracks', body, key)
+
+
+@router.post('/me/resonance/strategies')
+def create_strategy(body: rules.Strategy, user: dict = Depends(_user)):
+    return resonance.save(user['id'], 'strategies', body)
+
+
+@router.put('/me/resonance/strategies/{key}')
+def update_strategy(key: str, body: rules.Strategy, user: dict = Depends(_user)):
+    return resonance.save(user['id'], 'strategies', body, key)
+
+
+@router.delete('/me/resonance/{kind}/{key}')
+def delete_resonance(kind: Literal['tracks','strategies'], key: str, user: dict = Depends(_user)):
+    return resonance.delete(user['id'], kind, key)
+
+
+@router.get('/me/resonance/close/{key}', summary='当前用户上一次收盘筛选快照')
+def resonance_close(key: str, user: dict = Depends(_user)):
+    return resonance.latest(user['id'],key)

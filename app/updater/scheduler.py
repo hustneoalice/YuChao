@@ -42,6 +42,11 @@ def build_scheduler(orchestrator, control: ControlRequests | None = None):
     from .collectors.monitor_push import tick as monitor_tick
     sched.add_job(monitor_tick, "interval", seconds=30, id="interval:stock_monitor",
                   replace_existing=True, misfire_grace_time=15)
+    from .collectors import resonance_push
+    sched.add_job(resonance_push.screen_close, "cron", day_of_week="mon-fri", hour=18, minute=30,
+                  id="cron:resonance_close", replace_existing=True)
+    sched.add_job(resonance_push.tick, "interval", seconds=5, id="interval:resonance", replace_existing=True)
+    sched.add_job(resonance_push.deliver, "interval", seconds=5, id="interval:resonance_delivery", replace_existing=True)
     return sched
 
 
