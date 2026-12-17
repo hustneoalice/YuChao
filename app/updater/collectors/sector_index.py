@@ -45,10 +45,22 @@ def update_sector_index(progress=None, ctx=None) -> dict:
                              f"{len(sectors)} 个")
             conn.execute("DELETE FROM sector_index WHERE trade_date = ? AND kind = ?",
                          [day, kind])
-            bulk_insert(conn, "sector_index", _SECTOR_COLS,
-                        [(s["industry"], day, s["close"], s["pct_change"], s["code"],
-                          s["up_count"], s["down_count"], s["leader"],
-                          s["leader_change"], kind) for s in sectors])
+            # 主键是 (industry, trade_date)：概念板块里有同名项（如「跨境电商」既有
+            # 行业也有概念，概念清单内部也会重名），直接插入会撞主键让整批失败。
+            # 先按名字去重，并跳过同日已被另一类占用的名字（行业口径优先）。
+            taken = {str(r[0]) for r in conn.execute(
+                "SELECT industry FROM sector_index WHERE trade_date = ? AND kind <> ?",
+                [day, kind]).fetchall()}
+            rows = []
+            for s in sectors:
+                nm = s["industry"]
+                if nm in taken:
+                    continue
+                taken.add(nm)
+                rows.append((nm, day, s["close"], s["pct_change"], s["code"],
+                             s["up_count"], s["down_count"], s["leader"],
+                             s["leader_change"], kind))
+            bulk_insert(conn, "sector_index", _SECTOR_COLS, rows)
             conn.commit()
             counts[kind] = len(sectors)
             if kind == "concept":

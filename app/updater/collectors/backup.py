@@ -20,7 +20,9 @@ from ..writer import writer
 
 logger = logging.getLogger("yuchao.updater")
 
-BACKUP_KEEP = 7
+#: 每份 ~1.5G：50G 盘上留 7 份就是 10G+，再叠加复制时的临时副本会把盘顶满。
+#: 留 3 份（约 4.5G）足够回滚，且「先清旧再复制」后峰值也压在这 3 份以内。
+BACKUP_KEEP = 3
 
 
 def run_backup(progress=None, ctx=None) -> dict:
@@ -35,16 +37,33 @@ def run_backup(progress=None, ctx=None) -> dict:
         stamp = datetime.now().strftime("%Y%m%d")
         dst = bdir / f"{src.stem}_{stamp}.duckdb"
         if dst.exists():
-            result.update(status="skipped",
-                          detail=f"今日快照已存在（{dst.name}），秒跳")
-            return result
+            # 上次复制可能因磁盘写满被截断成半份：明显小于主库就删掉重做，
+            # 否则「今日已存在」的秒跳会把这个坏快照永久当成有效备份。
+            if dst.stat().st_size >= src.stat().st_size * 0.5:
+                result.update(status="skipped",
+                              detail=f"今日快照已存在（{dst.name}），秒跳")
+                return result
+            logger.warning("[Backup] %s 体积异常（%.0f MB），删除重做",
+                           dst.name, dst.stat().st_size / 1048576)
+            dst.unlink(missing_ok=True)
 
         c = writer.conn()
         c.execute("CHECKPOINT")     # WAL 合并进主文件，复制窗口内文件自洽
         writer.reset()
 
         bdir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        # 先清旧再复制：复制期间的峰值 = BACKUP_KEEP 份，不会多出一份把盘写满
+        olds = sorted(bdir.glob(f"{src.stem}_*.duckdb"),
+                      key=lambda p: p.stat().st_mtime)
+        pruned = 0
+        for p in olds[:max(0, len(olds) - (BACKUP_KEEP - 1))]:
+            p.unlink(missing_ok=True)
+            pruned += 1
+        try:
+            shutil.copy2(src, dst)
+        except OSError:
+            dst.unlink(missing_ok=True)   # 写了一半的文件不能留
+            raise
 
         # 副本可读校验：连得上、表数读得出，这份快照才敢算数
         chk = duckdb.connect(str(dst), read_only=True)
@@ -54,14 +73,6 @@ def run_backup(progress=None, ctx=None) -> dict:
         finally:
             chk.close()
         size_mb = dst.stat().st_size / 1048576
-
-        # 滚动清理：只留最近 BACKUP_KEEP 份
-        olds = sorted(bdir.glob(f"{src.stem}_*.duckdb"),
-                      key=lambda p: p.stat().st_mtime)
-        pruned = 0
-        for p in olds[:-BACKUP_KEEP]:
-            p.unlink(missing_ok=True)
-            pruned += 1
 
         result.update(status="success", rows=1,
                       detail=f"快照 {dst.name}（{size_mb:.1f} MB，{tables} 张表）"

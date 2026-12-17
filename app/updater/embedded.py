@@ -40,6 +40,36 @@ class EmbeddedCore:
             self.sched = None
 
 
+def _startup_gap_repair(delay_s: float = 20.0) -> None:
+    """启动补缺：进程重启后先对一次全市场 K 线最新日，落后就立刻补。
+
+    自愈心跳只补「当日」链位（账本按日重置，且只在交易日检查），进程停摆
+    跨过交易日时（磁盘写满、重启、周末修复）17:00 的 K 线没人补——整市场
+    会停在上一个已落库的交易日。这里开机对一次，落后就触发一次增量；编排器
+    自带去重与冷却，不会和正在跑的任务打架。
+    """
+    import time
+
+    time.sleep(delay_s)                     # 让编排器/调度链先起来，别抢启动
+    try:
+        from .util import expected_asof
+        target = expected_asof()
+        conn = writer.conn()
+        try:
+            row = conn.execute("SELECT MAX(date) FROM daily_ohlcv").fetchone()
+        finally:
+            writer.reset()                  # 只读一次，立即让出写锁
+        latest = str(row[0])[:10] if row and row[0] else ""
+        if latest and latest >= target:
+            logger.info("[Startup] K 线最新日 %s 已对齐 %s，无需补缺", latest, target)
+            return
+        res = orchestrator.submit("kline_update", trigger="selfheal", force=True)
+        logger.warning("[Startup] K 线停在 %s（应为 %s），已触发补缺：%s",
+                       latest or "空库", target, res)
+    except Exception:
+        logger.exception("[Startup] 启动补缺检查失败（不影响其他任务）")
+
+
 def _control_loop(core: EmbeddedCore) -> None:
     """控制通道消费 + 心跳 + 自愈（原 CLI 主循环，宿主无关）。"""
     control = ControlRequests(settings.control_requests_path)
@@ -118,4 +148,9 @@ def start_core(*, scheduler: bool) -> EmbeddedCore:
                                     daemon=True, name="update-control")
     core._thread.start()
     logger.info("控制通道轮询 %.1fs", settings.control_poll_s)
+
+    # 5. 启动补缺（跨交易日停摆时 17:00 链位没人补，见 _startup_gap_repair）
+    if scheduler:
+        threading.Thread(target=_startup_gap_repair, daemon=True,
+                         name="update-startup-gap").start()
     return core

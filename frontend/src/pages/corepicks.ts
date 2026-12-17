@@ -1,11 +1,12 @@
 /* 核心标强轮动：计算后台执行，页面读取已保存快照。 */
-import { corepicksApi, dataApi, type RotationResponse, type RotationStock, type RotationBlock } from "../api";
+import { corepicksApi, dataApi, type RotationResponse, type RotationStock, type RotationBlock, type RotationDay } from "../api";
 import { esc, fmtYiS } from "../fmt";
 import { createDataTable, type DataTable } from "../table";
 import { openWatchPanel } from "../watch";
 
 let data: RotationResponse | null = null;
 let table: DataTable<RotationStock>;
+let daily: DataTable<RotationDay>;
 let candidates: DataTable<RotationBlock>;
 let kind = "行业";
 let revision = 0;
@@ -43,6 +44,7 @@ export async function renderCorepicks(): Promise<void> {
     el("run").textContent = date ? "计算该日" : "立即计算";
     el("meta").textContent = result ? `结果交易日 ${result.date} · 生成于 ${time(result.created_at)} · ${result.trigger === "auto" ? "自动" : "手动"} · 合格板块 ${result.selected_blocks.length} 个 · 入选 ${result.items.length} 条${result.previous_available ? ` · 已排除 ${result.previous_date} 优选板块` : ` · ${result.previous_date || "上一交易日"} 无模型记录，本次未执行昨日排除`}` : "";
     table.render(result?.items || []);
+    daily.render(data.daily || []);
     el("empty").textContent = !result ? (date ? `${date} 尚未生成结果，可点击“计算该日”。` : "暂无已完成结果。") : result.items.length < 4 ? `本次符合条件 ${result.items.length} 条，不自动降低条件补足。` : "";
     el("selected").innerHTML = result?.selected_blocks.length ? result.selected_blocks.map(b => `<p><b>${esc(b.category)} · ${esc(b.name)}</b>：涨幅第 ${b.change_rank} 名 / ${pct(b.change_rate)}，主力净额 ${money(b.main.net)}，本板块独立选取最多4只。</p>`).join("") : '<p>没有符合条件的优选板块。</p>';
     renderCandidates();
@@ -71,6 +73,17 @@ export function initCorepicks(): void {
   ], {tblKey:"corepicks-main",rowKey:r => `${r.sources[0]?.code}:${r.symbol}`, onRow:(r,e) => {
     if ((e.target as HTMLElement).closest('[data-watch]')) { openWatchPanel(r.symbol,r.name); return; }
     document.dispatchEvent(new CustomEvent('yc:open-stock',{detail:{symbol:r.symbol,name:r.name,from:{page:'corepicks',label:'核心标'}}}));
+  }});
+  daily = createDataTable(el("daily"), [
+    { label:"日期", pri:1, render:r => `<b>${esc(r.date)}</b>` +
+        (data?.result?.date === r.date ? ' <span class="muted">当前</span>' : "") },
+    { label:"合格板块", pri:1, num:true, render:r => r.blocks == null ? "—" : String(r.blocks) },
+    { label:"入选只数", pri:1, num:true, render:r => r.items == null ? "—" : String(r.items) },
+    { label:"操作", pri:1, render:() => '<button class="hbtn" data-open>查看</button>' },
+  ], { tblKey:"corepicks-daily", rowKey:r => r.date, empty:"暂无已完成结果", onRow:(r) => {
+    dateInput().value = r.date;
+    history().value = r.date;
+    void renderCorepicks();
   }});
   candidates = createDataTable(el("candidates"), [
     {label:"涨幅排名",pri:3,render:r => String(r.change_rank)}, {label:"板块",pri:1,render:r => esc(r.name)},

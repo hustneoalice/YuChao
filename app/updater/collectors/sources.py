@@ -147,6 +147,43 @@ def search_suggest(q: str, limit: int = 8) -> List[Dict[str, str]]:
     return out
 
 
+def search_suggest_em(q: str, limit: int = 8) -> List[Dict[str, str]]:
+    """东财联想 → [{symbol, name, market, py}]，只保留 A 股。
+
+    腾讯联想只认当前简称，**曾用名/旧简称搜不到**（「易华录」已改名 *ST易录、
+    「际华集团」已改名 ST际华），东财这条能命中旧名，作为腾讯的补充。
+    """
+    text = get_text("https://searchapi.eastmoney.com/api/suggest/get",
+                    {"input": q, "type": "14", "count": str(max(1, limit))},
+                    "https://www.eastmoney.com/", timeout=3.0)
+    try:
+        data = ((json.loads(text) or {}).get("QuotationCodeTable") or {}).get("Data") or []
+    except Exception:
+        return []
+    out: List[Dict[str, str]] = []
+    for d in data:
+        code = str(d.get("Code") or "")
+        if str(d.get("Classify") or "") != "AStock" or not re.fullmatch(r"\d{6}", code):
+            continue
+        name = str(d.get("Name") or "").strip()
+        if not name:
+            continue
+        label = str(d.get("SecurityTypeName") or "")     # 沪A / 深A / 京A
+        if label.startswith("沪"):
+            mkt = "SH"
+        elif label.startswith("京"):
+            mkt = "BJ"
+        elif label.startswith("深"):
+            mkt = "SZ"
+        else:
+            mkt = "SH" if code[0] == "6" else ("BJ" if code[0] in "489" else "SZ")
+        out.append({"symbol": code, "name": name, "market": mkt,
+                    "py": str(d.get("PinYin") or "").lower()})
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 东财：板块快照（15:35，行业 t:2 / 概念 t:3）+ 概念成分映射
 # ---------------------------------------------------------------------------

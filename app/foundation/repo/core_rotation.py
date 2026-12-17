@@ -88,10 +88,33 @@ def run_rotation(conn, day, progress=None, cancel=None, trigger='manual'):
                           previous_available=bool(previous),message=f"入选{len(result['items'])}只 / 每板块最多4只"))
 
 
+def _daily_counts(conn):
+    """每个已完成交易日的最新快照 → 入选只数 / 合格板块数。
+
+    直接在库里用 json_array_length 取两个计数，不把整份 payload 读进内存
+    （单日 payload 可达数百 KB，400+ 条入选时整读会拖慢页面）。
+    """
+    try:
+        rows=conn.execute("""
+            WITH latest AS (
+                SELECT trade_date, payload,
+                       row_number() OVER (PARTITION BY trade_date ORDER BY created_at DESC) AS rn
+                FROM core_rotation_runs WHERE status='completed'
+            )
+            SELECT trade_date,
+                   json_array_length(payload, '$.items') AS items,
+                   json_array_length(payload, '$.selected_blocks') AS blocks
+            FROM latest WHERE rn=1 ORDER BY trade_date DESC LIMIT 120
+        """).fetchall()
+    except Exception:                     # 旧库无 JSON 函数 / payload 损坏 → 只给日期
+        return []
+    return [dict(date=r[0],items=int(r[1] or 0),blocks=int(r[2] or 0)) for r in rows]
+
+
 def read_rotation(conn, day=None):
     exists=conn.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='core_rotation_runs'").fetchone()[0]
     if not exists:
-        return dict(result=None, latest_attempt=None, history=[], runs=[])
+        return dict(result=None, latest_attempt=None, history=[], daily=[], runs=[])
     rows=conn.execute('SELECT payload FROM core_rotation_runs ORDER BY created_at DESC LIMIT 100').fetchall()
     runs=[json.loads(r[0]) for r in rows]
     latest= runs[0] if runs else None
@@ -99,5 +122,9 @@ def read_rotation(conn, day=None):
     cond=' AND trade_date=?' if day else ''
     row=conn.execute("SELECT payload FROM core_rotation_runs WHERE status='completed'"+cond+' ORDER BY trade_date DESC, created_at DESC LIMIT 1',[day] if day else []).fetchone()
     dates=conn.execute("SELECT DISTINCT trade_date FROM core_rotation_runs WHERE status='completed' ORDER BY trade_date DESC").fetchall()
+    history=[r[0] for r in dates]
+    daily=_daily_counts(conn)
+    if not daily:                          # 取不到计数时仍保留日期，页面显示「—」
+        daily=[dict(date=d,items=None,blocks=None) for d in history]
     return dict(result=json.loads(row[0]) if row else None,latest_attempt=latest,
-                history=[r[0] for r in dates],runs=[{k:r.get(k) for k in ('id','date','created_at','trigger','status','message')} for r in runs[:30]])
+                history=history,daily=daily,runs=[{k:r.get(k) for k in ('id','date','created_at','trigger','status','message')} for r in runs[:30]])

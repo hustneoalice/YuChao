@@ -1,4 +1,5 @@
 """行情端点：GET /market/kline · /market/minute · /market/quote · /market/search · 资讯/研报。"""
+import re as _re
 import threading as _threading
 import time as _time
 from datetime import date
@@ -466,7 +467,7 @@ def kline(
         raise vip_required("VIP 通道未授权：短线/中线操盘通道数据不返回（M1 桩）")
     etf = etf_updown.etf_code(symbol)
     if etf:
-        # ETF 不在 DuckDB：用 ETF 页缓存的后复权日线（重定基到实时价）兜底，
+        # ETF 不在 DuckDB：用 ETF 页缓存的前复权日线（对齐到实时价）兜底，
         # 让「ETF 逻辑」页单击行可直接跳到行情页看 K 线。
         return TypeAdapter(Kline).validate_python(
             etf_updown.chart_kline(etf, adjust.value, limit))
@@ -635,9 +636,15 @@ def search(
     #     zhang 而漏掉），因此字母查询以联想结果优先，本地字面命中（ST/TCL 等）仍在前；
     #   · 其它：仅在本地面命中不足时补新股（stock_universe 16:20 才入池）。
     if allow_remote and allow_stock and (alpha or len(hits) < limit):
+        remote = []
         try:
             from ...updater.collectors import sources as up_sources   # 延迟导入，避免 API 启动耦合采集层
-            remote = up_sources.search_suggest(q, limit if alpha else min(limit - len(hits), 8))
+            # 东财排在前面：它能命中曾用名（易华录→*ST易录、际华集团→ST际华），腾讯只认当前简称
+            for pull in (up_sources.search_suggest_em, up_sources.search_suggest):
+                try:
+                    remote.extend(pull(q, limit if alpha else min(limit - len(hits), 8)))
+                except Exception:          # noqa: PERF203  单个源挂了不拖累另一个
+                    continue
         except Exception:
             remote = []
         remote_rows = [{"symbol": r["symbol"], "name": r["name"],
