@@ -591,7 +591,7 @@ def test_control_requests_roundtrip(tmp_path):
 # API 侧（只读进程 → 控制通道触发）
 # ---------------------------------------------------------------------------
 
-def test_api_update_trigger_202(client, monkeypatch, tmp_path):
+def test_api_update_trigger_202(data_operator, client, monkeypatch, tmp_path):
     monkeypatch.setattr("app.config.settings.control_requests_path",
                         tmp_path / "c.jsonl")
     # 提交前有 updater 心跳探测（停机期请求会被控制通道 offset 跳过）
@@ -606,7 +606,7 @@ def test_api_update_trigger_202(client, monkeypatch, tmp_path):
     assert recs and recs[0]["kind"] == "valuation"
 
 
-def test_api_update_trigger_offline_503(client, monkeypatch, tmp_path):
+def test_api_update_trigger_offline_503(data_operator, client, monkeypatch, tmp_path):
     """updater 不在线（无心跳快照）→ 503 明确报错，而不是静默丢失请求。"""
     monkeypatch.setattr("app.config.settings.control_requests_path",
                         tmp_path / "c.jsonl")
@@ -618,7 +618,7 @@ def test_api_update_trigger_offline_503(client, monkeypatch, tmp_path):
     assert not (tmp_path / "c.jsonl").exists()      # 不落请求行
 
 
-def test_api_update_unknown_kind_422(client, monkeypatch, tmp_path):
+def test_api_update_unknown_kind_422(data_operator, client, monkeypatch, tmp_path):
     monkeypatch.setattr("app.config.settings.control_requests_path",
                         tmp_path / "c.jsonl")
     r = client.post("/api/v1/data/update", json={"kind": "not_a_task"})

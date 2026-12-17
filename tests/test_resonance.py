@@ -186,6 +186,7 @@ def test_intraday_quote_cannot_use_day_high_or_stale_history():
 def test_scheduler_and_delivery_lifecycle(userdb, monkeypatch):
     from app.auth import resonance as storage
     from app.updater.scheduler import build_scheduler
+    monkeypatch.setattr(worker, "can_use", lambda uid, feature: True)
 
     assert build_scheduler(object()).get_job("interval:resonance").trigger.interval.total_seconds() == 5
     job = r.Strategy(
@@ -275,6 +276,7 @@ def test_close_only_and_live_only():
 def test_after_close_only_current_day_and_user_scope(userdb, client, monkeypatch):
     from app.auth import resonance as storage
     from app.updater.scheduler import build_scheduler
+    monkeypatch.setattr(worker, "can_use", lambda uid, feature: True)
 
     assert build_scheduler(object()).get_job("cron:resonance_close")
     job = r.Strategy(name="盘后筛选", market=True, screen=rule("long"))

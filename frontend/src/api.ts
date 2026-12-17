@@ -50,7 +50,7 @@ export async function req<T>(path: string, init?: ReqOpts): Promise<T> {
       detail = j.detail ?? null;
     } catch { /* 非 JSON 错误体 */ }
     // 401 会话过期（登录/注册接口本身除外）：清令牌并广播，auth.ts 弹登录
-    if (res.status === 401 && !path.startsWith("/auth/")) {
+    if (res.status === 401 && token && getToken() === token && !path.startsWith("/auth/")) {
       setToken(null);
       window.dispatchEvent(new CustomEvent("yc:auth-expired"));
     }
@@ -63,6 +63,7 @@ export async function req<T>(path: string, init?: ReqOpts): Promise<T> {
 
 /* ── auth ── */
 export interface UserPublic {
+  level?: string; level_name?: string; features?: string[];
   id: string; email: string; username?: string | null;
   tier: "free" | "pro"; role: string;
   pro_starts_at?: string | null; pro_expires_at?: string | null; created_at?: string | null;
@@ -71,6 +72,7 @@ export interface UserPublic {
 }
 export interface TokenPair { token: string; user: UserPublic }
 export interface AdminUser {
+  membership_level: string; trial_until?: string;
   id: string; email: string; username?: string | null; role: string; tier: "free" | "pro";
   pro_starts_at?: string | null; pro_expires_at?: string | null; created_at?: string | null;
 }
@@ -86,7 +88,7 @@ export const authApi = {
 /* ── 管理端 · 用户 / VIP 时间 / 全局体验期 ── */
 export const adminApi = {
   users: () => req<AdminUser[]>("/admin/users"),
-  setWindow: (id: string, p: { enabled: boolean; start_at: string | null; end_at: string | null }) =>
+  setWindow: (id: string, p: { enabled: boolean; level?: string; start_at: string | null; end_at: string | null }) =>
     req<AdminUser>(`/admin/users/${encodeURIComponent(id)}/window`, { method: "PUT", body: p }),
   trial: () => req<{ trial_days: number }>("/admin/trial"),
   setTrial: (trial_days: number) =>
@@ -566,7 +568,7 @@ export interface UpdateSnapshot {
 }
 export const dataApi = {
   status: () => req<DataStatus>("/data/status"),
-  tasks: () => req<{ items: { kind: string; label: string; description: string }[]; schedule: string; note: string }>("/data/tasks"),
+  tasks: () => req<{ items: { kind: string; label: string; description: string }[]; schedule: { kind: string; label: string; cron: string }[]; updater_alive: boolean; note: string }>("/data/tasks"),
   state: () => req<UpdateSnapshot>("/data/update/state"),
   trigger: (kind: string, force = false) =>
     req<{ accepted: boolean; request_id: string }>("/data/update", { method: "POST", body: { kind, force } }),

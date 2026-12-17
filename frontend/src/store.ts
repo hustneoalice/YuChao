@@ -118,8 +118,8 @@ export function normalizeHex(v?: string | null): string | null {
 }
 
 function loadAccent(): AccentKey {
-  const v = load<string>(LS.accent, "amber");
-  return ACCENT_KEYS.includes(v as AccentKey) ? v as AccentKey : "amber";
+  const v = load<string>(LS.accent, "indigo");
+  return ACCENT_KEYS.includes(v as AccentKey) ? v as AccentKey : "indigo";
 }
 
 function loadCards(): CardPrefs {
@@ -134,7 +134,7 @@ function loadCards(): CardPrefs {
 
 const state: AppState = {
   user: load<UserPublic | null>(LS.user, null),
-  theme: load<"dark" | "light">(LS.theme, "dark"),
+  theme: load<"dark" | "light">(LS.theme, "light"),
   dir: load<"cn" | "intl">(LS.dir, "cn"),
   accent: loadAccent(),
   accentCustom: normalizeHex(load<string>(LS.accentCustom, DEFAULT_ACCENT_CUSTOM)) ?? DEFAULT_ACCENT_CUSTOM,
@@ -173,6 +173,19 @@ export function getState(): Readonly<AppState> {
 }
 
 export function setUser(u: UserPublic | null): void {
+  const previous = state.user?.id || localStorage.getItem("yc_sync_owner");
+  if (previous && previous !== u?.id) {
+    for (const key of [LS.watchlist, LS.watchGroups, LS.cards]) {
+      if (state.user) localStorage.setItem(key + ":" + previous, localStorage.getItem(key) || "null");
+      const value = u && localStorage.getItem(key + ":" + u.id);
+      if (value && value !== "null") localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    }
+    state.watchlist = loadWatchlist();
+    state.watchGroups = load<string[]>(LS.watchGroups, []);
+    state.wlGroups = [];
+    state.cards = loadCards();
+  }
   state.user = u;
   if (u) localStorage.setItem(LS.user, JSON.stringify(u));
   else localStorage.removeItem(LS.user);
@@ -441,7 +454,12 @@ export function applyAppearance(): void {
   st.setProperty("--glow", `rgba(${r}, ${g}, ${b}, ${dark ? 0.34 : 0.30})`);
 }
 
-/** isVIP：以 /auth/me 实时 tier 为准 */
+let freeFeatures: string[] | undefined;
+export function setFreeFeatures(keys: string[]) { freeFeatures = keys; }
+export function hasFeature(key: string): boolean | undefined {
+  return (getState().user?.features ?? freeFeatures)?.includes(key);
+}
+
 export function isVip(): boolean {
   return state.user?.tier === "pro";
 }

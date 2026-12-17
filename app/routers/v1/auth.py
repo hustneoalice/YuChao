@@ -100,7 +100,7 @@ def admin_users(token: str | None = Depends(resolve_token)):
 def admin_set_window(user_id: str, body: WindowIn, token: str | None = Depends(resolve_token)):
     admin = deps.require_admin(deps.require_user(token))
     try:
-        out = service.set_user_window(user_id, body.start_at, body.end_at, body.enabled)
+        out = service.set_user_window(user_id, body.start_at, body.end_at, body.enabled, body.level)
     except service.AuthError as e:
         raise ApiError("auth_error", e.message, e.status_code)
     # vip.changed → license:{user_id} 频道，前端实时刷新徽章 / VIP 文案

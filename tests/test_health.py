@@ -164,7 +164,7 @@ def test_assess_updater_offline_zeroes_ledger(duckdb_file, monkeypatch):
 # 一键修复：/data/repair
 # ---------------------------------------------------------------------------
 
-def test_repair_submits_plan(client, health_env, monkeypatch):
+def test_repair_submits_plan(data_operator, client, health_env, monkeypatch):
     monkeypatch.setattr("app.routers.v1.data.updater_alive", lambda: True)
     # 覆盖率不满 → 生成 backfill 动作
     resp = client.post("/api/v1/data/repair")
@@ -179,7 +179,7 @@ def test_repair_submits_plan(client, health_env, monkeypatch):
     assert journal, "修复动作必须落控制通道"
 
 
-def test_repair_no_action_when_healthy(client, health_env, monkeypatch,
+def test_repair_no_action_when_healthy(data_operator, client, health_env, monkeypatch,
                                        duckdb_file):
     # 补齐资金流第三只 → 全部满分 → 无需修复
     _topup(duckdb_file)
@@ -196,7 +196,7 @@ def test_repair_no_action_when_healthy(client, health_env, monkeypatch,
     assert "无需修复" in resp.json()["message"]
 
 
-def test_repair_503_when_updater_offline(client, health_env, monkeypatch):
+def test_repair_503_when_updater_offline(data_operator, client, health_env, monkeypatch):
     monkeypatch.setattr("app.routers.v1.data.updater_alive", lambda: False)
     resp = client.post("/api/v1/data/repair")
     assert resp.status_code == 503

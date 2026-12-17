@@ -268,6 +268,9 @@ def _record(uid, key, version, strategy, frames, quotes):
                 db.execute("INSERT OR REPLACE INTO resonance_state VALUES(?,?,?,?)", (uid, key, sym, raw))
 
 
+from ...auth.service import can_use
+
+
 def deliver():
     now = time.time()
     with closing(store.get_conn()) as db:
@@ -290,6 +293,8 @@ def deliver():
             (now - 60,),
         ).fetchall()
         for row in rows:
+            if not can_use(row["user_id"], "resonance"):
+                continue
             with db:
                 if not db.execute(
                     "UPDATE resonance_events SET status='sending',updated=? WHERE id=? AND updated=? AND status=?",
@@ -330,7 +335,7 @@ def tick():
             for u, k, v, raw in db.execute(
                 """SELECT user_id,id,updated,config_json FROM resonance_config
                WHERE kind='strategies' AND json_extract(config_json,'$.enabled')"""
-            )
+            ) if can_use(u, "resonance")
         ]
     keys = {
         (s.symbol, p)
@@ -374,6 +379,8 @@ def screen_close():
             return
         metrics = resonance.daily_values(conn, day, None)
         for uid, key, version, raw in jobs:
+            if not can_use(uid, "resonance"):
+                continue
             strategy = r.Strategy.model_validate_json(raw)
             names, sources = resonance.universe(uid, strategy, conn)
             result = resonance.select(strategy, names, sources, day, metrics)

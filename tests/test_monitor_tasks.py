@@ -104,6 +104,7 @@ def test_task_only_user_scans_once_and_combines_hits(userdb, monkeypatch):
     now=datetime(2026,12,11,10,0,tzinfo=ZoneInfo('Asia/Shanghai'))
     task=tasks.save_task('a', tasks.TaskIn.model_validate(body()))
     monkeypatch.setattr(worker, 'now_cst', lambda: now)
+    monkeypatch.setattr(worker.service, "can_use", lambda uid, feature: True)
     monkeypatch.setattr(worker.service, 'list_users', lambda: [{'id':'a'}])
     monkeypatch.setattr(worker.integrations, 'monitor_config', lambda uid: {'push': False, 'items': []})
     monkeypatch.setattr(worker.integrations, 'get_feishu', lambda uid: {'webhook_url':'https://example.com/never-send'})

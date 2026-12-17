@@ -111,6 +111,7 @@ def test_background_tick_shares_scan_and_deduplicates_users(tmp_path, monkeypatc
     monkeypatch.setattr(store, "_init_for", None)
     now = datetime(2026, 12, 11, 10, 0, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
     monkeypatch.setattr(worker, "now_cst", lambda: now)
+    monkeypatch.setattr(worker.service, "can_use", lambda uid, feature: True)
     monkeypatch.setattr(worker.service, "list_users", lambda: [{"id": "a"}, {"id": "b"}])
     monkeypatch.setattr(worker.integrations, "monitor_config", lambda uid: {
         "push": True, "items": [{"symbol": "300274.SZ", "kd": True, "dkx": uid == "a"}]})

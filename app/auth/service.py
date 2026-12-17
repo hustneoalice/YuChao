@@ -150,7 +150,7 @@ def login(identifier: str, password: str, remember: bool = True) -> dict:
     try:
         col = "email" if is_email else "username"
         row = conn.execute(
-            f"SELECT id, email, username, password_hash, salt, tier, pro_starts_at, pro_expires_at, role "
+            f"SELECT id, email, username, password_hash, salt, tier, pro_starts_at, pro_expires_at, role, created_at, membership_level "
             f"FROM users WHERE {col}=?", (identifier,)).fetchone()
     finally:
         conn.close()
@@ -168,11 +168,16 @@ def get_user(user_id: str) -> Optional[dict]:
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT id, email, username, tier, pro_starts_at, pro_expires_at, role, created_at "
+            "SELECT id, email, username, tier, pro_starts_at, pro_expires_at, role, created_at, membership_level "
             "FROM users WHERE id=?", (user_id,)).fetchone()
     finally:
         conn.close()
     return _public_user(dict(row)) if row else None
+
+
+def can_use(uid: str, feature: str) -> bool:
+    user = get_user(uid)
+    return bool(user and feature in user["features"])
 
 
 def list_users() -> list[dict]:
@@ -191,6 +196,7 @@ def _admin_user(row: dict) -> dict:
     """管理端视图：保留原始起止时间（即使当前未生效/已过期），另附实时 tier。"""
     out = dict(row)
     out["tier"] = effective_tier(out)
+    out["trial_until"] = trial_until(row)
     return out
 
 
@@ -199,7 +205,7 @@ def admin_list_users() -> list[dict]:
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT id, email, username, role, tier, pro_starts_at, pro_expires_at, created_at "
+            "SELECT id, email, username, role, tier, pro_starts_at, pro_expires_at, created_at, membership_level "
             "FROM users WHERE role<>'admin' ORDER BY created_at DESC").fetchall()
     finally:
         conn.close()
@@ -216,7 +222,7 @@ def _window_dt(raw: Optional[str], label: str) -> Optional[datetime]:
 
 
 def set_user_window(user_id: str, start_at: Optional[str], end_at: Optional[str],
-                    enabled: bool = True) -> dict:
+                    enabled: bool = True, level: str | None = None) -> dict:
     """管理员设置用户 VIP 可用时间：起止为空分别表示「立即生效 / 永久」；
     enabled=False 则撤销 VIP（回到 free 并清空时间）。"""
     start = _window_dt(start_at, "生效时间")
@@ -231,9 +237,12 @@ def set_user_window(user_id: str, start_at: Optional[str], end_at: Optional[str]
         if row["role"] == "admin":
             raise AuthError("管理员为永久权限，不支持单独设置")
         if enabled:
+            from .membership import catalog
+            if level is not None and level not in {l.id for l in catalog(conn).levels} - {"free", "trial"}:
+                raise AuthError("请选择有效会员等级")
             conn.execute(
-                "UPDATE users SET tier='pro', pro_starts_at=?, pro_expires_at=? WHERE id=?",
-                (start.isoformat() if start else None,
+                "UPDATE users SET tier='pro', membership_level=coalesce(?,membership_level), pro_starts_at=?, pro_expires_at=? WHERE id=?",
+                (level, start.isoformat() if start else None,
                  end.isoformat() if end else None, user_id))
         else:
             conn.execute(
@@ -241,7 +250,7 @@ def set_user_window(user_id: str, start_at: Optional[str], end_at: Optional[str]
                 (user_id,))
         conn.commit()
         updated = conn.execute(
-            "SELECT id, email, username, role, tier, pro_starts_at, pro_expires_at, created_at "
+            "SELECT id, email, username, role, tier, pro_starts_at, pro_expires_at, created_at, membership_level "
             "FROM users WHERE id=?", (user_id,)).fetchone()
     finally:
         conn.close()
@@ -271,7 +280,7 @@ def effective_tier(user: dict) -> str:
             logger.warning("pro_expires_at 解析失败，按过期处理: %r", raw)
             return "free"
         tier = "pro" if exp > now else "free"
-    if tier == "free" and user.get("created_at"):
+    if user.get("tier") == "free" and user.get("created_at"):
         try:
             created = datetime.fromisoformat(str(user["created_at"]))
             if datetime.now() < created + timedelta(days=_trial_days()):
@@ -330,12 +339,15 @@ def set_trial_days(days: int) -> dict:
 
 def _public_user(row: dict) -> dict:
     tier = effective_tier(row)
-    return {"id": row["id"], "email": row["email"], "username": row.get("username"),
+    from .membership import access
+    trial = trial_until(row)
+    rights = access({**row, "tier": tier, "trial_until": trial})
+    return {**rights, "id": row["id"], "email": row["email"], "username": row.get("username"),
             "tier": tier, "role": row.get("role") or "user",
             "pro_starts_at": row.get("pro_starts_at") if tier == "pro" else None,
             "pro_expires_at": row.get("pro_expires_at") if tier == "pro" else None,
             "created_at": row.get("created_at"),
-            "trial_until": trial_until(row)}
+            "trial_until": trial}
 
 
 # -- license（激活码） ------------------------------------------------------
@@ -346,10 +358,15 @@ def redeem_license(user_id: str, code: str) -> dict:
         raise AuthError("请输入激活码")
     conn = get_conn()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         user = conn.execute(
-            "SELECT id, tier, pro_starts_at, pro_expires_at FROM users WHERE id=?", (user_id,)).fetchone()
+            "SELECT id, tier, membership_level, pro_starts_at, pro_expires_at FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             raise AuthError("用户不存在", 401)
+        if user["tier"] == "pro" and (not user["pro_expires_at"] or
+                (user["pro_expires_at"] > datetime.now().isoformat() and
+                 (user["membership_level"] != "pro" or (user["pro_starts_at"] or "") > datetime.now().isoformat()))):
+            raise AuthError("永久会员、未生效会员或跨等级变更请联系管理员")
         # 原子兑换：仅当 status 仍为 unused 时占用，防并发「读后写」一码多用
         redeemed = conn.execute(
             "UPDATE licenses SET status='redeemed', redeemed_by=?, redeemed_at=? "
@@ -368,7 +385,7 @@ def redeem_license(user_id: str, code: str) -> dict:
             except ValueError:
                 pass
         new_expires = base + timedelta(days=redeemed["duration_days"])
-        conn.execute("UPDATE users SET tier='pro', pro_starts_at=NULL, pro_expires_at=? WHERE id=?",
+        conn.execute("UPDATE users SET tier='pro', membership_level='pro', pro_starts_at=NULL, pro_expires_at=? WHERE id=?",
                      (new_expires.isoformat(), user_id))
         conn.commit()
     finally:

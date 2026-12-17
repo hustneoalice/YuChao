@@ -46,6 +46,8 @@ def tick() -> None:
     try:
         users = []
         for u in service.list_users():
+            if not service.can_use(u["id"], "monitor"):
+                continue
             cfg = integrations.monitor_config(u["id"])
             channel = integrations.get_feishu(u["id"])
             tasks = monitor_tasks.active_tasks(u["id"])

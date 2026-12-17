@@ -105,6 +105,16 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at TEXT NOT NULL,
     paid_at TEXT
 );
+CREATE TABLE IF NOT EXISTS membership_orders (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    snapshot TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    paid_at TEXT,
+    trade TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS member_history ON membership_orders(user_id,created_at);
 CREATE TABLE IF NOT EXISTS watchlists (
     user_id TEXT NOT NULL,
     symbol TEXT NOT NULL,                    -- 自选 ≤500（服务层校验）
@@ -154,6 +164,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "ALTER TABLE watchlists ADD COLUMN notes_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE card_config ADD COLUMN mode TEXT NOT NULL DEFAULT 'simple'",
         "ALTER TABLE users ADD COLUMN pro_starts_at TEXT",
+        "ALTER TABLE users ADD COLUMN membership_level TEXT NOT NULL DEFAULT 'pro'",
     ):
         try:
             conn.execute(stmt)

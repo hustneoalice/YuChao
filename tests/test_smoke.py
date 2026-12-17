@@ -368,7 +368,7 @@ def test_market_indices_degrade(client: TestClient, monkeypatch):
     assert r.json() == {"items": [], "total_amount": 0}
 
 
-def test_data_update_trigger_202(client: TestClient, monkeypatch, tmp_path):
+def test_data_update_trigger_202(data_operator, client: TestClient, monkeypatch, tmp_path):
     # M2：501 桩 → 控制通道 202（updater 进程消费；探测需在线）
     monkeypatch.setattr("app.config.settings.control_requests_path",
                         tmp_path / "c.jsonl")

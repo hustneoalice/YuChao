@@ -5,19 +5,21 @@ import { esc, fmt } from "../fmt";
 import { ic } from "../icons";
 import { getState, patch, setCustomAccent, setUser, isVip, subscribe } from "../store";
 import { toast, openModal } from "../ui";
-import { logout } from "../auth";
+import { logout, openAuth } from "../auth";
+import { offers, renderConsole, renderShop } from "../membership";
+import { renderUpdates } from "./updates";
 
 const NAV: [string, string, string][] = [
-  ["data", "数据底座", "database"],
+  ["updates", "数据更新", "database"],
   ["look", "外观", "circle-half"],
-  ["vip", "VIP 与订阅", "crown-simple"],
+  ["vip", "会员与订单", "crown-simple"],
   ["account", "账户", "user"],
   ["feishu", "飞书推送", "paper-plane-tilt"],
   ["llm", "大模型", "spark"],
 ];
 /* 管理端专属：普通/VIP 用户与可用时间 */
 const NAV_ADMIN: [string, string, string] = ["users", "用户管理", "user"];
-let tab = "data";
+let tab = "updates";
 let tasks: { kind: string; label: string; description: string }[] = [];
 
 export function openSettingsTab(t: string): void {
@@ -34,13 +36,23 @@ const STAGE_TEXT: Record<string, [string, string]> = {
 };
 
 async function render(): Promise<void> {
-  const nav = getState().user?.role === "admin" ? [...NAV, NAV_ADMIN] : NAV;
-  if (tab === "users" && getState().user?.role !== "admin") tab = "data";
+  const nav = getState().user?.role === "admin" ? [...NAV, ["console","平台总后台","squares-four"], NAV_ADMIN, ["data","数据运维","database"]] : NAV;
+  if (!nav.some(n=>n[0]===tab)) tab = "updates";
+  document.querySelector("#page-settings h1")!.textContent=nav.find(n=>n[0]===tab)![1];
   document.getElementById("setnav")!.innerHTML = nav.map((n) =>
     `<button data-set="${n[0]}" class="${tab === n[0] ? "on" : ""}">${ic(n[2], 15)}<span>${n[1]}</span></button>`).join("");
   document.querySelectorAll<HTMLElement>("#setnav button").forEach((b) =>
     b.addEventListener("click", () => { tab = b.dataset.set!; void render(); }));
-  const body = document.getElementById("setbody")!;
+  const old = document.getElementById("setbody")!;
+  const body = old.cloneNode(false) as HTMLElement;
+  old.replaceWith(body);
+  if(tab==="updates" || tab==="console"){
+    body.innerHTML='<div class="yc-content"></div>';
+    const box=body.firstElementChild as HTMLElement;
+    try { await (tab==="console"?renderConsole(box):renderUpdates(box)); }
+    catch(e){ box.textContent=(e as Error).message; }
+    return;
+  }
   body.innerHTML = `<div class="setsec" style="color:var(--faint);font-size:12px">加载中…</div>`;
   if (tab === "data") await renderData(body);
   else if (tab === "look") renderLook(body);
@@ -470,8 +482,8 @@ function renderLook(body: HTMLElement): void {
   body.innerHTML =
     `<div class="setsec"><div class="sh">${ic("circle-half", 15)}<h3>外观与主题</h3></div>` +
     `<div class="setrow"><span class="lab">主题</span><div class="ctl"><span class="seg" id="set-theme">` +
-    `<button class="${s.theme === "dark" ? "on" : ""}" data-t="dark">深色 · 看盘默认</button>` +
-    `<button class="${s.theme === "light" ? "on" : ""}" data-t="light">浅色 · 文档</button></span></div></div>` +
+    `<button class="${s.theme === "dark" ? "on" : ""}" data-t="dark">深色</button>` +
+    `<button class="${s.theme === "light" ? "on" : ""}" data-t="light">浅色</button></span></div></div>` +
     `<div class="setrow"><span class="lab">强调色</span><div class="ctl"><span class="swatches">` +
     swc.map((c) => `<span class="sw${s.accent === c[0] ? " on" : ""}" data-ac="${c[0]}" title="强调色 · ${c[2]}" style="background:color-mix(in srgb,${c[1]} 18%,transparent)"><i style="background:${c[1]}"></i></span>`).join("") +
     `<label class="sw sw-custom${s.accent === "custom" ? " on" : ""}" data-ac="custom" title="自定义强调色">
@@ -481,6 +493,15 @@ function renderLook(body: HTMLElement): void {
     `<div class="setrow"><span class="lab">涨跌方向</span><div class="ctl"><span class="seg" id="set-dir">` +
     `<button class="${s.dir === "cn" ? "on" : ""}" data-d="cn">红涨绿跌 · A股</button>` +
     `<button class="${s.dir === "intl" ? "on" : ""}" data-d="intl">绿涨红跌 · 国际</button></span></div></div></div>`;
+  const device=document.getElementById("dev-toggle")!;
+  const slot=document.createElement("div");
+  slot.id="yc-device";
+  slot.innerHTML="设备模式　"+device.innerHTML;
+  slot.onclick=e=>{
+    const key=(e.target as HTMLElement).closest<HTMLElement>("[data-dev]")?.dataset.dev;
+    if(key){device.querySelector<HTMLButtonElement>(`[data-dev="${key}"]`)?.click();void render()}
+  };
+  body.firstElementChild?.append(slot);
   document.getElementById("set-theme")!.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest("button") as HTMLElement | null;
     if (b) { patch("theme", b.dataset.t as "dark" | "light"); void render(); }
@@ -506,34 +527,9 @@ function renderLook(body: HTMLElement): void {
 
 /* ── VIP ── */
 function renderVip(body: HTMLElement): void {
-  const u = getState().user;
-  const vip = isVip();
-  const until = u?.pro_expires_at?.slice(0, 10);
-  const since = u?.pro_starts_at?.slice(0, 10);
-  const trial = u?.trial_until?.slice(0, 10);          // 注册体验到期日（体验中才非空）
-  const remainDays = until ? Math.max(0, Math.ceil((Date.parse(`${until}T23:59:59`) - Date.now()) / 86400000)) : null;
-  const trialDays = trial ? Math.max(0, Math.ceil((Date.parse(`${trial}T23:59:59`) - Date.now()) / 86400000)) : null;
-  const windowText = !u ? "—"
-    : u.role === "admin" ? "管理员 · 永久"
-    : vip && until ? `${since || "立即生效"} → ${until}`
-    : trial ? `注册体验 · 至 ${trial}`              // 体验期无真实起止，单显到期日
-    : vip ? "永久 VIP"
-    : "未开通 · 由管理员设置可用时间";
-  body.innerHTML =
-    `<div class="setsec"><div class="sh">${ic("crown-simple", 15)}<h3>VIP 与订阅</h3><span class="sp"></span>` +
-    `<span class="tag ${vip ? "vip" : "warn"}">${vip ? `VIP有效${until ? " · " + until + " 到期" : trial ? " · 体验期" : ""}` : u ? "免费版" : "未登录"}</span></div>` +
-    `<div class="setrow"><span class="lab">可用时间</span><div class="ctl"><span style="font-size:12.5px;color:var(--dim)">${windowText}</span>` +
-    (trialDays != null ? `<span style="font-size:11px;color:var(--warn)">剩余 ${trialDays} 天体验</span>` : "") +
-    (vip && remainDays != null ? `<span style="font-size:11px;color:var(--warn)">剩余 ${remainDays} 天</span>` : "") + `</div></div>` +
-    `<div class="setrow"><span class="lab">当前方案</span><div class="ctl"><span style="font-size:12.5px">${vip ? "VIP · 完整指标" : "免费版 · 公开名单与开源指标"}</span>` +
-    `<span style="font-size:11px;color:var(--faint)">${vip ? "会员权益由系统实时核对" : "VIP 指标由系统计算，未开通不显示"}</span></div></div>` +
-    `<div class="setrow"><span class="lab">解锁能力</span><div class="ctl"><span style="font-size:12px;color:var(--dim)">K线 VIP 通道 · 核心标三因子明细 · 六分段判定 · 短中线趋势</span></div></div>` +
-    `<div class="setrow"><span class="lab"></span><div class="ctl"><button class="hbtn primary" id="set-vip-go" data-ic="credit-card" data-sz="13">${vip ? "续费 / 叠加" : "立即开通"}</button>` +
-    `<span style="font-size:10.5px;color:var(--faint)">兑换码（YC-XXXX-XXXX）核销后自动开通 / 续期</span></div></div></div>`;
-  body.querySelector("#set-vip-go")!.addEventListener("click", () => openModal("modal-vip"));
-  body.querySelectorAll<HTMLElement>("[data-ic]").forEach((el) => {
-    if (!el.querySelector("svg")) el.innerHTML = ic(el.dataset.ic!, +(el.dataset.sz || 14)) + el.innerHTML;
-  });
+  body.innerHTML='<div class="yc-content setsec"></div><div><button class="hbtn">使用兑换码</button></div>';
+  void renderShop(body.firstElementChild as HTMLElement);
+  body.querySelector("button")!.onclick=()=>getState().user?openModal("modal-vip"):openAuth();
 }
 
 /* ── 账户 ── */
@@ -542,7 +538,8 @@ function renderAccount(body: HTMLElement): void {
   if (!u) {
     body.innerHTML =
       `<div class="setsec"><div class="sh">${ic("user", 15)}<h3>账户</h3></div>` +
-      `<div class="empty" style="padding:30px"><b>未登录</b><span>登录后同步账户与 VIP 权益</span></div></div>`;
+      `<div class="empty" style="padding:30px"><b>未登录</b><span>登录后同步账户与会员权益</span><button class="hbtn primary">登录 / 注册</button></div></div>`;
+    body.querySelector("button")!.onclick=()=>openAuth();
     return;
   }
   body.innerHTML =
@@ -552,7 +549,7 @@ function renderAccount(body: HTMLElement): void {
     `<div class="setrow"><span class="lab">用户编号</span><div class="ctl"><span class="num" style="font-size:11px">${esc(u.id)}</span></div></div>` +
     `<div class="setrow"><span class="lab">注册时间</span><div class="ctl"><span class="num">${esc(u.created_at?.slice(0, 10) || "—")}</span></div></div>` +
     `<div class="setrow"><span class="lab">安全</span><div class="ctl"><button class="hbtn" id="ac-out" data-ic="sign-out" data-sz="13">退出登录</button></div></div></div>` +
-    `<div class="setsec"><div class="sh"><h3>合规声明</h3></div><div class="compliance">本产品仅提供基于公开数据的规则化分析与信息整理，不构成投资建议。付费文案统一为「数据分析工具使用权」。VIP 指标由系统统一计算，页面只负责展示。</div></div>`;
+    `<div class="setsec"><div class="sh"><h3>合规声明</h3></div><div class="compliance">本产品仅提供基于公开数据的规则化分析与信息整理，不构成投资建议。付费文案统一为「数据分析工具使用权」。特色指标按当前账户权益开放。</div></div>`;
   body.querySelector("#ac-out")!.addEventListener("click", () => { logout(); void render(); });
   body.querySelectorAll<HTMLElement>("[data-ic]").forEach((el) => {
     if (!el.querySelector("svg")) el.innerHTML = ic(el.dataset.ic!, +(el.dataset.sz || 14)) + el.innerHTML;
@@ -561,6 +558,7 @@ function renderAccount(body: HTMLElement): void {
 
 /* ── 管理端 · 普通/VIP 用户与可用时间 ── */
 let adminUsers: AdminUser[] = [];
+let paidLevels:{id:string;name:string}[]=[];
 let adminEditing: string | null = null;
 let trialDays = 7;
 
@@ -586,6 +584,7 @@ function awRow(u: AdminUser): string {
     `<small style="color:var(--faint);font-weight:400">${esc(u.email)}</small></span>`;
   if (adminEditing === u.id) {
     return `<div class="setrow">${lab}<div class="ctl" style="flex-wrap:wrap;gap:6px">` +
+      `<select id="aw-level" aria-label="会员等级" class="field">${paidLevels.map(l=>`<option value="${l.id}" ${u.membership_level===l.id?"selected":""}>${esc(l.name)}</option>`).join("")}</select>` +
       `<span style="font-size:11px;color:var(--faint)">生效</span>` +
       `<input class="field" id="aw-s" type="datetime-local" value="${awValue(u.pro_starts_at)}" style="width:168px">` +
       `<span style="font-size:11px;color:var(--faint)">到期</span>` +
@@ -595,9 +594,9 @@ function awRow(u: AdminUser): string {
       `<button class="hbtn" data-edit="${u.id}">取消</button></div></div>`;
   }
   return `<div class="setrow">${lab}<div class="ctl">` +
-    `<span class="tag ${u.tier === "pro" ? "vip" : "flat"}">${u.tier === "pro" ? "VIP" : "普通"}</span>` +
+    `<span class="tag ${u.tier === "pro" ? "vip" : "flat"}">${u.trial_until ? "体验至 "+esc(u.trial_until) : u.tier === "pro" ? esc(paidLevels.find(l=>l.id===u.membership_level)?.name || "VIP") : "普通"}</span>` +
     `<span style="font-size:11.5px;color:var(--dim)">${awWindow(u)}</span>` +
-    `<button class="hbtn" data-edit="${u.id}">设置时间</button></div></div>`;
+    `<button class="hbtn" data-edit="${u.id}">等级与时间</button></div></div>`;
 }
 
 function awSection(title: string, list: AdminUser[]): string {
@@ -637,7 +636,7 @@ function bindAdminActions(body: HTMLElement): void {
       if (s && e && s >= e) { toast("生效时间必须早于到期时间"); return; }
       b.setAttribute("disabled", "true");
       try {
-        await adminApi.setWindow(id, { enabled: true, start_at: s || null, end_at: e || null });
+        await adminApi.setWindow(id, { enabled: true, level: body.querySelector<HTMLSelectElement>("#aw-level")!.value, start_at: s || null, end_at: e || null });
         toast("已更新可用时间");
         adminEditing = null;
         refresh();
@@ -669,6 +668,7 @@ async function renderAdminUsers(body: HTMLElement): Promise<void> {
     return;
   }
   try {
+    paidLevels=(await offers()).levels.filter(l=>!["free","trial"].includes(l.id));
     [adminUsers, trialDays] = await Promise.all([adminApi.users(), adminApi.trial().then((r) => r.trial_days).catch(() => 7)]);
   } catch (e) {
     body.innerHTML = `<div class="setsec"><div style="font-size:12px;color:var(--up)">${esc((e as Error).message || "用户列表读取失败")}</div></div>`;
@@ -948,9 +948,9 @@ export async function refreshUpChip(): Promise<void> {
 
 export function initSettings(): void {
   // 用户角色异步到达（登录 / 会话恢复）时重建导航，管理员专属页签不用等手动切页才出现
-  let lastRole = getState().user?.role;
+  let lastRole = getState().user;
   subscribe(() => {
-    const role = getState().user?.role;
+    const role = getState().user;
     if (role === lastRole) return;
     lastRole = role;
     void render();
@@ -961,6 +961,5 @@ export function initSettings(): void {
   setInterval(() => {
     if (!upActive) void refreshDatachip();
   }, 60_000);
-  // 登录后 tier 实时刷新
-  void authApi.me().then((u) => setUser(u)).catch(() => { /* 未登录静默 */ });
+
 }

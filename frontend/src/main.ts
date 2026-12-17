@@ -1,6 +1,7 @@
 /* 入口：导航 / 全局搜索 / 主题 / SSE 接线 / 启动 */
 import "./styles.css";
 import "./mainforce.css";
+import { canEnter, initWorkspace } from "./workspace";
 import { ic, injectIcons } from "./icons";
 import { authApi, getToken } from "./api";
 import { applyAppearance, getState, patch, setCustomAccent, setUser, subscribe, type AccentKey } from "./store";
@@ -36,6 +37,12 @@ const MORE_PAGES = ["mainforce", "motion", "chase", "sectors", "corepicks", "mon
 let searchFrom = "market";
 
 function goPage(p: string): void {
+  if (!canEnter(p)) return;
+  if (p !== "market") {
+    document.body.classList.remove("yc-full", "yc-info", "yc-index");
+    const btn = document.getElementById("yc-focus");
+    if (btn) btn.textContent = "专注";
+  }
   if (p !== "search") searchFrom = p;
   document.body.classList.toggle("in-search", p === "search");   // 搜索页收起顶栏
   document.querySelectorAll(".page").forEach((x) => x.classList.toggle("on", x.id === "page-" + p));
@@ -294,6 +301,7 @@ function boot(): void {
   initBacktest();
   initSettings();
   initAi();                   // 智能页：问股对话（规则模式零依赖，配模型后自动升级）
+  initWorkspace();
   initQuickAsk();             // 右下角快速问股浮框（任意页面可唤起，自动带当前标的）
   initWatchPanel();           // 加自选/分组管理面板（modal-watch）：行情页 star 与核心标明细共用
   initSync();                 // F04：本地变更→云推送；带 token 启动→静默拉取合并
@@ -402,8 +410,10 @@ function boot(): void {
   window.setTimeout(() => prefetchEtfUpdown(), 1200);
 
   // 带令牌启动：恢复会话 + 云设置拉取（静默，失败保持本地态）
-  if (getToken()) {
+  const bootToken = getToken();
+  if (bootToken) {
     void authApi.me().then((u) => {
+      if (getToken() !== bootToken) return;
       setUser(u);
       refreshVipUI();
       void pullOnLogin().then(() => {

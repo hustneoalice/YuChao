@@ -64,6 +64,7 @@ def tasks():
         "items": [{"kind": t["kind"], "label": t["label"],
                    "description": t["description"]} for t in registry.TASKS],
         "schedule": registry.describe_chain(),
+        "updater_alive": updater_alive(),
         "note": "调度时区北京时间；节假日任务自动跳过",
     }
 

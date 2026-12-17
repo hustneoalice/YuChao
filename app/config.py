@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     userdb_path: Path = Path(__file__).resolve().parent.parent / "data" / "users.sqlite3"
     jwt_secret: str = "yuchao-dev-secret-change-me-32bytes-minimum!"  # 生产必须 YUCHAO_JWT_SECRET（多 worker 共享）
     token_ttl_days: int = 30
+    alipay_app_id: str = ""
+    alipay_seller_id: str = ""
+    alipay_private_key_path: str = ""
+    alipay_public_key_path: str = ""
+    alipay_notify_url: str = ""
     # M3 backplane：设置后事件走 Redis pub/sub（多 worker/多机）；缺省文件总线（同机）
     redis_url: str | None = None
     # M3 数据包（PRD F14）：导出目录 / 初始包导入均经 updater 排队执行

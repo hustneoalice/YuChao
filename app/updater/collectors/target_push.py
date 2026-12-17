@@ -49,7 +49,10 @@ def push_target_signals(progress=None, ctx=None) -> dict:
 
     progress(stage="推送飞书", message="发送飞书卡片")
     sent = failed = 0
+    from ...auth.service import can_use
     for u in users:
+        if not can_use(u["id"], "targets"):
+            continue
         ok, msg = integrations.feishu_send(
             u["webhook_url"], u.get("secret") or "", payload)
         if ok:

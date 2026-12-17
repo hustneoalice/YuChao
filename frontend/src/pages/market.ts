@@ -1,3 +1,4 @@
+import { pairCharts,clearPairs,resizePairs } from "../paired";
 import { estimateFloatShares } from "../volume-activity";
 /* 行情页：个股头 + klinecharts K线 + 右列功能卡 */
 import { marketApi, type Bar, type Kline, type FundFlowRange, type IndexQuote, type Quote } from "../api";
@@ -6,7 +7,7 @@ import { sixSegment, SEGNAME, SEGACTION, SEGFULL } from "../indicators";
 export { SEGNAME };
 import { segInfoBtn } from "../segmap";
 import { ic } from "../icons";
-import { CARD_DEFS, RIGHT_TABS, addWatch, addWatchGroup, allWatchGroups, getState, inWlFilter, isVip, isWatched, notifyLocal, removeWatch, setCardPref, subscribe, toggleWatchGroup, toggleWlGroup, type RightTabId } from "../store";
+import { CARD_DEFS, RIGHT_TABS, addWatch, addWatchGroup, allWatchGroups, getState, inWlFilter, hasFeature, isVip, isWatched, notifyLocal, removeWatch, setCardPref, subscribe, toggleWatchGroup, toggleWlGroup, type RightTabId } from "../store";
 import { openModal, multiPick, toast } from "../ui";
 import { bindNoteHover, hideNotePop, initNoteEditor, noteChipHtml, openNoteModal } from "../note-ui";
 import { openGroupPanel, openWatchPanel } from "../watch";
@@ -44,8 +45,8 @@ export const mk = {
   layout: "single" as KLayout,
   panels: ["d"] as PKey[],   // 每个面板的周期（按 LAYOUT_PANELS 槽位）
   active: 0,                 // 焦点面板（chartbar 周期段/观察档作用于它）
-  mainInds: ["ma", "short", "mid"] as MainKey[], // 默认趋势预设：MA + 短/中线趋势
-  subInds: ["vol", "macd"] as SubKey[],  // 副图多选，每指标一个窗格
+  mainInds: ["ma"] as MainKey[],
+  subInds: (window.innerWidth > 900 ? ["vol","macd","kd","dkx"] : ["vol","macd"]) as SubKey[],  // 副图多选，每指标一个窗格
   lineFib: localStorage.getItem("yc_kfib") === "1",  // 黄金分割（智能画线，主图叠加）
   lineSR: localStorage.getItem("yc_ksr") === "1",    // 支撑压力（智能画线，主图叠加）
   lineWave: localStorage.getItem("yc_kwave") === "1", // 浪型结构（艾略特 1-5 浪，主图叠加）
@@ -94,6 +95,8 @@ function saveKPrefs(): void {
 /* ── 指标方案：内置方案一键切换 + 自定义方案增删（localStorage yc_klpresets）── */
 type Preset = { main: MainKey[]; sub: SubKey[] };
 const PRESETS: Record<string, Preset> = {
+  量价四图: {main:["ma"],sub:["vol","macd","kd","dkx"]},
+  多空四图: {main:["dkxmain"],sub:["bollsub","kd","macd","dkx"]},
   标准: { main: ["ma", "short", "mid"], sub: ["vol", "macd"] },
   趋势: { main: ["ema", "boll", "short"], sub: ["macd", "dmi", "sixseg"] },
   量价: { main: ["ma"], sub: ["vol", "obv", "vr"] },
@@ -1232,6 +1235,15 @@ export function initMarket(): void {
   // 手机版：图表工具条只留「周期 + 指标」，指标面板改为底部弹层
   const indSheet = document.getElementById("kl-more")!;
   const indMask = document.getElementById("kl-mask");
+  const presets=document.createElement("div");
+  presets.className="yc-presets";
+  for(const name of ["量价四图","多空四图"]){
+    const btn=document.createElement("button");btn.className="hbtn";btn.textContent=name;
+    btn.title=name==="量价四图"?"成交量 / MACD / KD / DKX":"BOLL / KD / MACD / DKX";
+    btn.onclick=e=>{e.stopPropagation();applyPreset(PRESETS[name]);setIndSheet(false)};
+    presets.append(btn)
+  }
+  indSheet.querySelector(".im-head")!.after(presets);
   const setIndSheet = (on: boolean): void => {
     indSheet.hidden = !on;
     if (indMask) indMask.hidden = !on;
@@ -1394,16 +1406,16 @@ const CAT_IC: Record<string, string> = { main: "#FF9F43", trend: "#F2C94C", mom:
 /* ── VIP 特色指标（体验期/VIP 解锁，免费到期灰显锁定） ── */
 const VIP_KEYS = ["short", "mid", "qyjj", "strongpullback", "trendhistogram",
   "stockoperate", "accumulation", "volumeactivity"];
-const vipLocked = (key: string): boolean => VIP_KEYS.includes(key) && !isVip();
+const vipLocked = (key: string): boolean =>
+  VIP_KEYS.includes(key) && !(hasFeature(key) ?? isVip());
 /** 免费/体验到期：把已叠加的特色指标从显影集合清掉（默认预设也不落 VIP 指标） */
 function sanitizeVipInds(): void {
-  if (isVip()) return;
   const before = mk.mainInds.length + mk.subInds.length;
-  mk.mainInds = mk.mainInds.filter((k) => !VIP_KEYS.includes(k));
-  mk.subInds = mk.subInds.filter((k) => !VIP_KEYS.includes(k));
+  mk.mainInds = mk.mainInds.filter((k) => !vipLocked(k));
+  mk.subInds = mk.subInds.filter((k) => !vipLocked(k));
   if (mk.mainInds.length + mk.subInds.length !== before) {
     saveKPrefs();
-    toast("体验期已结束，特色指标已收起");
+    toast("已收起当前等级未开放的指标");
   }
 }
 /** 更多面板 tab（全部 / 主图叠加 / 副图 / 6 分类 / 绘图），选中持久化。
@@ -1794,6 +1806,7 @@ function activeKl(): KlineChartHandle | null {
 
 /** 供外部（侧栏拖拽/窗口 resize）触发的图表重排 */
 export function klResize(): void {
+  resizePairs();
   kls.forEach((k) => k?.resize());
   intras.forEach((k) => k?.resize());
   fitChips(document.getElementById("ip-inds"));
@@ -1941,6 +1954,7 @@ function ensurePanelDom(): void {
   const slots = LAYOUT_PANELS[ly];
   const sig = `${ly}|${slots.join(",")}`;
   if (box.dataset.sig === sig) return;
+  clearPairs();
   chartPanels.forEach((p) => p.destroy());
   chartPanels = [];
   intras.forEach((k) => k?.destroy());
@@ -1980,6 +1994,7 @@ function applyPanel(i: number): void {
   mount?.parentElement?.classList.toggle("intra", isIntra);
   if (mount) mount.hidden = !isIntra;
   if (isIntra) {
+    if (i===0) clearPairs();
     if (!intras[i]) intras[i] = createIntraday(mount!, { macd: true, kd: true });
     // 指定交易日分时优先（右键「看当日分时」），否则就是今日分时
     const d = mk.dayData ?? mk.minuteData;
@@ -1998,7 +2013,7 @@ function applyPanel(i: number): void {
   // 涨跌线段画在 updown 指标里：开关开着就必挂，避免指标面板 / 方案切换把它挤掉后
   // 出现「开关是开的、图上却没线」；关掉时保留指标也行，draw 里会直接跳过。
   kl.setMain(isUdGraphOn() ? [...new Set<MainKey>([...mk.mainInds, "updown"])] : mk.mainInds);
-  kl.setSub(SUB_OK[currentLayout()]?.[i] ? mk.subInds : []);
+
   kl.setLines(mk.lineFib, mk.lineSR, mk.lineWave, mk.lineBox, mk.linePat);
   // 同标的同周期的重灌（盘中 12s 轮询）保留视图窗口，换标的/切周期才回到最新；
   // 训练中每推进一根都要把新K线（含成交标记）顶到眼前，所以不保留旧窗口
@@ -2016,7 +2031,11 @@ function applyPanel(i: number): void {
   kl.setTrainMarks(trainMarks(), trainAnchor(), trainLevels());
   // 训练时末根居中（右侧空出半个画面），退出训练恢复贴右留白
   kl.setCenterLatest(trainingActive());
-  kl.setData(barsFor(p), keep, stock ? (estimateFloatShares(mk.bars) ?? estimateFloatShares(mk.quote ? [mk.quote] : [])) : null,
+  const bars=barsFor(p);
+  const shares=stock ? (estimateFloatShares(mk.bars) ?? estimateFloatShares(mk.quote ? [mk.quote] : [])) : null;
+  const paired = currentLayout()==="single" && pairCharts(kl,mk.subInds,p,bars,mk.cur.symbol,shares);
+  kl.setSub(!paired && SUB_OK[currentLayout()]?.[i] ? mk.subInds : []);
+  kl.setData(bars, keep, shares,
     p === "d" ? (mk.focusDate ?? mk.cur.trendFocus?.date) : undefined, mk.cur.symbol);
   if (p === "d") { delete mk.cur.trendFocus; if (mk.focusDate) mk.focusDate = null; }
   kl.drawLegend(SUB_OK[currentLayout()]?.[i] ? [...mk.mainInds] : mk.mainInds);
@@ -2101,9 +2120,11 @@ function updateTitleMeta(): void {
 }
 
 export function renderKline(): void {
+  sanitizeVipInds();
   const empty = document.getElementById("kl-empty")!;
   if (!mk.cur || !mk.bars.length) {
     empty.style.display = "grid";
+    clearPairs();
     kls.forEach((k) => k?.setData([]));
     document.getElementById("kl-symbar")?.setAttribute("hidden", "");
     updateTitleMeta();

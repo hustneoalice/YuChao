@@ -29,8 +29,8 @@ function localPrefs(): Prefs {
     // 研报面板高度（0 = 默认）：行情页图表/研报分隔条，登录后跨端记住
     k_brief_h: localStorage.getItem("yc_briefh") || "0",
     trend_palette: localStorage.getItem("yc_trendpal") || "B",
-    k_main: j<string[]>("yc_kmain", []),
-    k_sub: j<string[]>("yc_ksub", []),
+    k_main: j<string[]>("yc_kmain", ["ma"]),
+    k_sub: j<string[]>("yc_ksub", window.innerHeight <= 520 ? ["vol"] : window.innerWidth > 900 ? ["vol","macd","kd","dkx"] : ["vol","macd"]),
     k_indfav: j<string[]>("yc_indfav", []),   // ★ 常显指标（工具栏两行）：换浏览器/换端也要一致
     // 偏好最后修改时间：拉取时用来判定本地/服务器谁更新（旧云端值不得覆盖刚改的指标）
     k_at: localStorage.getItem("yc_kprefsAt") || "",
@@ -155,11 +155,13 @@ export function flushSync(): void {
 /* ── 拉取（登录后 / 带 token 启动时） ── */
 
 export async function pullOnLogin(): Promise<void> {
-  if (!getToken()) return;
+  const token = getToken();
+  if (!token) return;
   try {
     const [prefsR, wlR, cardsR] = await Promise.all([
       meApi.prefs(), meApi.watchlist(), meApi.cards(),
     ]);
+    if (token !== getToken()) return;
     // prefs：新设备/新账号一律服务器优先（本机默认值不得覆盖云端）；
     // 同一账号才按时间戳判断——本地更晚（离线改过）则以本地为准并回推
     const local = localPrefs();
@@ -195,7 +197,7 @@ export async function pullOnLogin(): Promise<void> {
     synced = localPrefs();   // 对齐基线：后续推送只带变更键
 
     // watchlist：服务器空且本地非空 → 推本地；否则服务器覆盖本地
-    if (wlR.items.length === 0 && getState().watchlist.length > 0) {
+    if (wlR.items.length === 0 && getState().watchlist.length > 0 && (!owner || owner === uid)) {
       pushWatchlist();
     } else if (wlR.items.length > 0) {
       beginApply();

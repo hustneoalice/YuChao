@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +20,7 @@ from . import __version__
 from .config import settings
 from .errors import ApiError
 from .foundation.db import DataSourceMissing
-from .routers.v1 import ai, auth, corepicks, data, etf, mainforce, market, me, sectors
+from .routers.v1 import ai, auth, corepicks, data, etf, mainforce, market, me, membership, sectors
 from .stream.sse import router as stream_router
 from .neo.router import router as neo_router
 
@@ -107,15 +107,16 @@ def healthz():
 
 v1 = settings.api_v1_prefix
 app.include_router(auth.router, prefix=v1)
+app.include_router(membership.router, prefix=v1)
 app.include_router(neo_router)
-app.include_router(me.router, prefix=v1)
-app.include_router(market.router, prefix=v1)
-app.include_router(mainforce.router, prefix=v1)
+app.include_router(me.router, prefix=v1, dependencies=[Depends(membership.gate)])
+app.include_router(market.router, prefix=v1, dependencies=[Depends(membership.gate)])
+app.include_router(mainforce.router, prefix=v1, dependencies=[Depends(membership.gate)])
 app.include_router(sectors.router, prefix=v1)
-app.include_router(corepicks.router, prefix=v1)
-app.include_router(data.router, prefix=v1)
-app.include_router(etf.router, prefix=v1)
-app.include_router(ai.router, prefix=v1)
+app.include_router(corepicks.router, prefix=v1, dependencies=[Depends(membership.gate)])
+app.include_router(data.router, prefix=v1, dependencies=[Depends(membership.gate)])
+app.include_router(etf.router, prefix=v1, dependencies=[Depends(membership.gate)])
+app.include_router(ai.router, prefix=v1, dependencies=[Depends(membership.gate)])
 app.include_router(stream_router, prefix=v1)
 
 # Prometheus 可观测性（1.0 资产原样保留）

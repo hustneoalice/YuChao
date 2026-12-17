@@ -233,3 +233,18 @@ def client(duckdb_file, monkeypatch):
 
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture()
+def data_operator(client, tmp_path, monkeypatch):
+    """运维写操作必须用临时库的管理员账号。"""
+    from app.auth import service, store
+    monkeypatch.setattr(settings, "userdb_path", tmp_path / "ops.sqlite3")
+    account = service.register("operator@example.com", "test-password")
+    conn = store.get_conn()
+    try:
+        conn.execute("UPDATE users SET role='admin' WHERE id=?", (account["user"]["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    client.headers.update({"Authorization": "Bearer " + account["token"]})

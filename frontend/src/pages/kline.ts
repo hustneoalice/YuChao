@@ -2737,7 +2737,7 @@ let centerLatestBar = false;
 function smartHeights(total: number, n: number): { main: number; sub: number } {
   const avail = Math.max(160, Math.round(total - X_AXIS_H));
   if (n <= 0) return { main: avail, sub: 0 };
-  let sub = Math.min(SUB_MAX, Math.round(avail / (MAIN_SUB_RATIO + n)));
+  let sub = Math.min(SUB_MAX, Math.round(avail / ((n===4 ? 3.15 : MAIN_SUB_RATIO) + n)));
   const ratioCap = Math.floor(avail / (MAIN_MIN_RATIO + n));
   if (sub > ratioCap) sub = ratioCap;
   sub = Math.max(SUB_MIN, sub);

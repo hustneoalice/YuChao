@@ -1,5 +1,5 @@
 /* 智能助手：问股对话 + 工具调用卡（页面与右下角浮框共用同一套渲染与请求） */
-import { aiApi, ApiError, marketApi, meApi, type AiAnswer, type AiStreamMeta, type AiToolCall } from "../api";
+import { aiApi, ApiError, getToken, marketApi, meApi, type AiAnswer, type AiStreamMeta, type AiToolCall } from "../api";
 import { tryIndicatorCommand } from "./ai-ind";
 import { mk } from "./market";
 
@@ -301,10 +301,13 @@ function loadAiSide(): Promise<void> {
       const top = r.items[0];
       setTxt("ai-k-sector", top ? `${top.block_name} ${fmtPct(top.avg_change)}` : "—");
     }).catch(() => { /* 保留「—」 */ });
+  const token = getToken();
+  if (!token) { setTxt("ai-k-watch", "—"); return Promise.resolve(); }
   void meApi.watchlist().then(async (w) => {
     const syms = w.items.map((i) => i.symbol).slice(0, 50);
     if (!syms.length) { setTxt("ai-k-watch", "—"); return; }
     const q = await marketApi.quotes(syms);
+    if (token !== getToken()) return;
     const vals = q.items.map((x) => x.pct_chg).filter((v): v is number => typeof v === "number");
     setTxt("ai-k-watch", vals.length ? fmtPct(vals.reduce((a, b) => a + b, 0) / vals.length) : "—");
   }).catch(() => setTxt("ai-k-watch", "—"));

@@ -18,6 +18,9 @@ class LoginIn(BaseModel):
 
 
 class UserPublic(BaseModel):
+    level: str
+    level_name: str
+    features: list[str]
     id: str
     email: str
     username: Optional[str] = None
@@ -49,7 +52,12 @@ class AdminUserOut(BaseModel):
     created_at: Optional[datetime] = None
 
 
+    membership_level: str = "pro"
+    trial_until: str | None = None
+
+
 class WindowIn(BaseModel):
+    level: str | None = None
     enabled: bool = Field(True, description="False=撤销 VIP；True=按起止时间设置")
     start_at: Optional[str] = Field(None, description="生效时间（本地时间 ISO；空=立即生效）")
     end_at: Optional[str] = Field(None, description="到期时间（本地时间 ISO；空=永久）")
