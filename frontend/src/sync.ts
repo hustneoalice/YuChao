@@ -8,7 +8,7 @@
 import { API_BASE, getToken, meApi, type CardItem, type WatchItem } from "./api";
 import { setTrendPalette } from "./pages/kline";
 import {
-  CARD_DEFS, beginApply, endApply, getState,
+  CARD_DEFS, IND_FAV_DEF, beginApply, endApply, getState,
   loadAppearance, loadCardsFrom, loadWatchlistFrom,
   type CardPrefs,
 } from "./store";
@@ -31,7 +31,7 @@ function localPrefs(): Prefs {
     trend_palette: localStorage.getItem("yc_trendpal") || "B",
     k_main: j<string[]>("yc_kmain", ["ma"]),
     k_sub: j<string[]>("yc_ksub", window.innerHeight <= 520 ? ["vol"] : window.innerWidth > 900 ? ["vol","macd","kd","dkx"] : ["vol","macd"]),
-    k_indfav: j<string[]>("yc_indfav", []),   // ★ 常显指标（工具栏两行）：换浏览器/换端也要一致
+    k_indfav: j<string[]>("yc_indfav", IND_FAV_DEF),   // ★ 常显指标（工具栏两行）：换浏览器/换端也要一致
     // 偏好最后修改时间：拉取时用来判定本地/服务器谁更新（旧云端值不得覆盖刚改的指标）
     k_at: localStorage.getItem("yc_kprefsAt") || "",
     // 绘图常显：本地未配置过就不上送（否则空数组会把「默认全显」覆盖成空工具栏）

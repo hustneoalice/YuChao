@@ -108,6 +108,7 @@ function load<T>(key: string, fallback: T): T {
   } catch { return fallback; }
 }
 
+export const IND_FAV_DEF = ["ma", "dkxmain", "boll", "short", "mid", "vol", "macd", "kd", "dkx", "trendhistogram", "kdj", "rsi"];
 const ACCENT_KEYS: AccentKey[] = ["amber", "teal", "indigo", "rose", "custom"];
 export const DEFAULT_ACCENT_CUSTOM = "#5B8DEF";
 

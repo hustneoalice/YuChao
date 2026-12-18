@@ -7,7 +7,7 @@ import { sixSegment, SEGNAME, SEGACTION, SEGFULL } from "../indicators";
 export { SEGNAME };
 import { segInfoBtn } from "../segmap";
 import { ic } from "../icons";
-import { CARD_DEFS, RIGHT_TABS, addWatch, addWatchGroup, allWatchGroups, getState, inWlFilter, hasFeature, isVip, isWatched, notifyLocal, removeWatch, setCardPref, subscribe, toggleWatchGroup, toggleWlGroup, type RightTabId } from "../store";
+import { CARD_DEFS, IND_FAV_DEF, RIGHT_TABS, addWatch, addWatchGroup, allWatchGroups, getState, inWlFilter, hasFeature, isVip, isWatched, notifyLocal, removeWatch, setCardPref, subscribe, toggleWatchGroup, toggleWlGroup, type RightTabId } from "../store";
 import { openModal, multiPick, toast } from "../ui";
 import { bindNoteHover, hideNotePop, initNoteEditor, noteChipHtml, openNoteModal } from "../note-ui";
 import { openGroupPanel, openWatchPanel } from "../watch";
@@ -112,7 +112,6 @@ function readCustomPresets(): Record<string, Preset> {
   return {};
 }
 /** ★ 常显指标（工具栏两行只渲染这个集合）：localStorage 持久化，坏键/缺失回退默认项 */
-const IND_FAV_DEF = ["ma", "boll", "vol", "macd", "kdj", "rsi", "qyjj", "updown"];
 function readIndFavs(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem("yc_indfav") || "") as unknown;
@@ -135,7 +134,7 @@ const LINE_DEFS = [
 type LineKey = (typeof LINE_DEFS)[number]["key"];
 const LINE_BY_KEY = Object.fromEntries(LINE_DEFS.map((d) => [d.key, d])) as
   Record<LineKey, (typeof LINE_DEFS)[number]>;
-const LINE_FAV_DEF: string[] = LINE_DEFS.map((d) => d.key);
+const LINE_FAV_DEF: string[] = [];
 
 function readLineFavs(): string[] {
   try {
@@ -1083,15 +1082,6 @@ export function initMarket(): void {
   // 指标/方案/配色点击处理：常显两行（#kl-indbar）与方案浮层（#kl-ipanel）共用一套委托
   const indClick = (e: Event): void => {
     const t = e.target as HTMLElement;
-    // 绘图按钮的 ×（必须在 data-line 之前：× 也在按钮里）
-    if (t.closest("i[data-xline]")) {
-      const k = t.closest<HTMLElement>("i[data-xline]")!.dataset.xline!;
-      writeLineFavs(readLineFavs().filter((x) => x !== k));
-      notifyLocal("prefs");              // 常显集合随云同步跨端一致
-      renderIndBar();
-      renderIndMore();
-      return;
-    }
     if (t.closest("button[data-line]")) {                  // 智能画线：黄金分割 / 支撑压力 / 浪型 / 箱体 / 形态
       toggleLine((t.closest("button[data-line]") as HTMLElement).dataset.line || "fib");
       notifyLocal("prefs");
@@ -1195,13 +1185,10 @@ export function initMarket(): void {
       notifyLocal("prefs");
       return;
     }
-    if (b.dataset.more) {                                  // 「＋更多」：开合配置面板
-      const more = document.getElementById("kl-more")!;
-      more.hidden = !more.hidden;
-      if (!more.hidden) {
-        renderIndMore();
-        more.querySelector<HTMLInputElement>("input")?.focus();
-      }
+    if (b.dataset.more) {
+      localStorage.setItem(MORE_TAB_LS, b.dataset.more);
+      indSheet.querySelector("input")!.value = "";
+      setIndSheet(true);
       return;
     }
     if (b.dataset.mtab) {                                  // 更多面板：tab 分类切换
@@ -1209,25 +1196,13 @@ export function initMarket(): void {
       renderIndMore();
       return;
     }
-    if (t.dataset.xshow || t.closest("i[data-xshow]")) {   // chip 悬停 ×：移出常显（显影不变）
-      const k = ((t.closest<HTMLElement>("i[data-xshow]") ?? t) as HTMLElement).dataset.xshow;
-      if (k) {
-        writeIndFavs(readIndFavs().filter((x) => x !== k));
-        notifyLocal("prefs");           // 同 ★：常显集合变了就推云端
-        renderIndBar();
-      }
-      return;
-    }
-    const group = b.dataset.mi ? "main" : "sub";
-    b.classList.toggle("on");
-    if (group === "main")
-      mk.mainInds = [...document.querySelectorAll<HTMLElement>("#kl-indbar button[data-mi].on, #kl-ipanel button[data-mi].on")].map((x) => x.dataset.mi as MainKey);
-    else
-      mk.subInds = [...document.querySelectorAll<HTMLElement>("#kl-indbar button[data-si].on, #kl-ipanel button[data-si].on")].map((x) => x.dataset.si as SubKey);
-    saveKPrefs();
-    syncIndUI();
+    const key = b.dataset.mi ?? b.dataset.si;
+    if (!key) return;
+    if (vipLocked(key)) { openModal("modal-vip"); return; }
+    const attr = b.dataset.mi ? "data-mi" : "data-si";
+    toggleBotInd(key, b.dataset.mi ? "main" : "sub");
     renderIpanel();
-    renderKline();
+    document.querySelector<HTMLElement>(`#kl-indbar [${attr}="${key}"]`)?.focus({preventScroll:true});
   };
   ipanel.addEventListener("click", indClick);
   document.getElementById("kl-indbar")!.addEventListener("click", indClick);
@@ -1360,7 +1335,7 @@ function toggleSeg(id: string, btn: HTMLElement): void {
 /** 指标显影双源同步：mk.mainInds/subInds → 常显两行 + 方案浮层 chips 的 on 态 */
 function syncIndUI(): void {
   const mset = new Set(mk.mainInds), sset = new Set(mk.subInds);
-  const sel = "#kl-indbar, #kl-ipanel, #kl-more";       // 常显两行 + 方案/配色浮层 + 指标设置弹层
+  const sel = ":is(#kl-indbar, #kl-ipanel, #kl-more)";       // 常显两行 + 方案/配色浮层 + 指标设置弹层
   document.querySelectorAll<HTMLElement>(`${sel} button[data-mi]`).forEach((x) =>
     x.classList.toggle("on", mset.has(x.dataset.mi as MainKey)));
   document.querySelectorAll<HTMLElement>(`${sel} button[data-si]`).forEach((x) =>
@@ -1427,8 +1402,7 @@ function moreTab(): string {
   return ids.includes(v || "") ? (v as string) : "all";
 }
 
-/** 常显两行（#ip-inds）：只渲染 yc_indfav 常显集合；chip 点击=显影切换、悬停 × =移出常显；
- *  副图行尾「＋更多」开配置面板（搜索 + 全量 33 指标）。 */
+/** 桌面单行显示常显和已叠加的指标，手机按可用宽度放入上下两行。 */
 /** 指标条排序：当前显影 → ★常显（用户手动设的必须优先可见）→ 高频 → 其余全量 */
 const QUICK_PRI: Record<"main" | "sub", string[]> = {
   main: ["short", "mid", "ma", "boll", "qyjj", "updown"],
@@ -1485,24 +1459,26 @@ function renderIndBar(): void {
     requestAnimationFrame(() => fitChips(inds));
     return;
   }
-  const chipOf = (d: (typeof IND_DEFS)[number]) =>
-    `<button style="--ic:${CAT_IC[d.cat] || "transparent"}" data-${d.where === "main" ? "mi" : "si"}="${d.key}" title="${esc(d.desc)}（${d.where === "main" ? "主图" : "副图"}）· 点击显影/隐藏" ${(d.where === "main" ? mset : sset).has(d.key) ? 'class="on"' : ""}>${d.label}` +
-    `<i class="x" data-xshow="${d.key}" title="移出常显（不影响当前显影）">×</i></button>`;
-  const main = favs.map((k) => IND_BY_KEY[k]).filter((d) => d?.where === "main");
-  const sub = favs.map((k) => IND_BY_KEY[k]).filter((d) => d?.where === "sub");
-  const lines = readLineFavs().map((k) => LINE_BY_KEY[k as LineKey]);
-  const lineOf = (d: (typeof LINE_DEFS)[number]) =>
-    `<button data-line="${d.key}" class="${lineOn(d.key) ? "on" : ""}" title="${esc(d.desc)} · 点击叠加/取消">${d.label}` +
-    `<i class="x" data-xline="${d.key}" title="移出常显（不影响当前绘图）">×</i></button>`;
-  const hint = `<span class="ipempty">在「＋更多」里勾选 ★ 常显</span>`;
-  // 单行布局：主图组 + 分割线 + 副图组 + 分割线 + 画线组 + 「＋更多」
-  inds.innerHTML =
-    `<div class="iprow"><span class="ipk">主图</span>${main.map(chipOf).join("") || hint}</div>` +
-    `<i class="barsep"></i>` +
-    `<div class="iprow"><span class="ipk">副图</span>${sub.map(chipOf).join("") || hint}</div>` +
-    `<i class="barsep"></i>` +
-    `<div class="iprow"><span class="ipk">绘图</span>${lines.map(lineOf).join("") || hint}</div>` +
-    `<button class="imore-open" data-more="1" title="全部指标 / 绘图工具：搜索 / 配置常显 / 临时叠加">＋更多</button>`;
+  // 两组独立排布，开关只改变对应的指标，保留没有固定到工具条的其他叠加。
+  const group = (where: "main" | "sub", title: string, active: Set<string>) => {
+    const keys = [...new Set([...favs, ...active])];
+    const chips = keys.filter(k => IND_BY_KEY[k]?.where === where).map(k => {
+      const d = IND_BY_KEY[k], locked = vipLocked(k);
+      const label = k === "vol" ? "成交量" : d.label.replace(/（[主副]图）$/, "");
+      return `<button data-${where === "main" ? "mi" : "si"}="${k}" aria-pressed="${active.has(k)}"
+        title="${esc(d.desc)}${locked ? " · 需开通权益" : ""}" class="${active.has(k) ? "on" : ""}${locked ? " locked" : ""}">${label}</button>`;
+    }).join("");
+    return `<div class="yc-quick" role="group" aria-label="${title}指标">
+      <button data-more="${where}" title="选择更多${title}指标">${title} ▾</button><div>${chips}</div></div>`;
+  };
+  const offsets = Array.from(inds.querySelectorAll(".yc-quick>div"), el => el.scrollLeft);
+  const lines = readLineFavs().map(k => {
+    const d = LINE_BY_KEY[k as LineKey];
+    return `<button data-line="${k}" title="${esc(d.desc)}" aria-pressed="${lineOn(k)}" class="${lineOn(k) ? "on" : ""}">${d.label}</button>`;
+  }).join("");
+  inds.innerHTML = group("main", "主图", mset) + group("sub", "副图", sset) +
+    `<div class="yc-quick"><button data-more="lines" title="绘图工具">绘图 ▾</button><div>${lines}</div></div>`;
+  inds.querySelectorAll(".yc-quick>div").forEach((el,i) => { el.scrollLeft = offsets[i] ?? 0; });
   renderBotBar();
 }
 

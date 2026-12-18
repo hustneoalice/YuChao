@@ -13,8 +13,22 @@ body:not(.mobile) #page-market{padding:0;background:var(--panel)}
 body:not(.mobile) .mkt-row{position:relative;gap:0}
 body:not(.mobile) .kl-col{gap:0}
 body:not(.mobile) #page-market .chartbox{border-radius:0;border:0;container-type:inline-size}
-body:not(.mobile) #page-market :is(#kl-indbar,#kl-vgrip,.barsep){display:none!important}
+body:not(.mobile) #page-market :is(#kl-vgrip,.barsep){display:none!important}
 body:not(.mobile) .kl-stage{padding:0}
+/* 桌面指标快捷条复用图例原有高度。图例不拦截十字光标、画线或缩放。 */
+body:not(.mobile) #kl-indbar{height:27px;padding:0 6px;justify-content:center;overflow:hidden}
+body:not(.mobile) #kl-indbar #ip-inds{flex-wrap:nowrap;gap:6px;min-width:0}
+#kl-indbar .yc-quick,#kl-indbar .yc-quick>div{display:flex;align-items:center;min-width:0;gap:2px}
+#kl-indbar .yc-quick>div{overflow-x:auto;scrollbar-width:none}
+#kl-indbar .yc-quick+.yc-quick{padding-left:6px;border-left:1px solid var(--border)}
+body:not(.mobile) #kl-indbar button{flex:none;padding:0 6px;border:0;border-radius:4px;background:none;color:var(--dim);font-size:12px;line-height:22px;white-space:nowrap;cursor:pointer}
+body:not(.mobile) #kl-indbar button[data-more]{font-weight:600;color:var(--text)}
+body:not(.mobile) #kl-indbar button.locked:after{content:"◆";font-size:7px;vertical-align:top;margin-left:2px;color:var(--faint)}
+body:not(.mobile) #kl-indbar button:hover{background:var(--panel-3);color:var(--text)}
+body:not(.mobile) #kl-indbar button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+body:not(.mobile) #kl-indbar button:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+body:not(.mobile) #kl-panels .kl-legend{position:absolute;inset:2px auto auto 0;z-index:2;margin:0;border:0;max-width:calc(100% - 65px);font-size:11px;pointer-events:none}
+body:not(.mobile) #kl-panels .intra .kl-legend,body:not(.mobile) #kl-indbar:has(~ #kl-stage .ly-single .intra){display:none!important}
 .yc-row{height:51px;display:flex;align-items:center;border-bottom:1px solid var(--border);flex:none}
 .yc-row .kl-symbar,.yc-row .chartbar{margin:0;min-height:0;height:100%;background:none;border:0;gap:7px;padding:0 9px}
 .yc-row .kl-symbar{flex:0 1 auto;max-width:50%;min-width:0}

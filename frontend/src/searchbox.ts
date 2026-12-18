@@ -67,10 +67,7 @@ export function stockSearch(o: StockSearchOpts): StockSearchHandle {
   clr.addEventListener("mousedown", (e) => e.preventDefault());   // 保持焦点，不闪下拉
   clr.addEventListener("click", () => {
     o.input.value = "";
-    window.clearTimeout(debounce);
-    hits = [];
-    seq++;
-    active = -1;
+    invalidate();
     syncClear();
     o.input.focus();
     drawHist();
@@ -149,61 +146,71 @@ export function stockSearch(o: StockSearchOpts): StockSearchHandle {
 
   const drawHist = (): void => drawWithChg(histHtml(), loadHist());
 
-  /* 两段式搜索：先只查本地库（代码/名称/拼音，毫秒级）立刻出结果；
-     本地不足 limit 时再补一次腾讯联想（外网 0.2~1s），用于中文简称和新股。
-     这样绝大多数输入不再为一次外网调用干等。 */
-  const supplement = (q: string, mySeq: number): void => {
-    void marketApi.search(q, limit, o.kinds, true).then((r) => {
-      if (mySeq !== seq) return;
-      hits = r.items;
-      if (!hits.length) {
-        draw(`<div class="sitem" style="color:var(--faint);cursor:default">未找到匹配标的</div>`);
-        return;
-      }
-      drawWithChg(hits.map((u) => itemHtml(u, o.tail?.(u))).join(""), hits, mySeq);
-    }).catch(() => {
-      if (mySeq !== seq || hits.length) return;
-      draw(`<div class="sitem" style="color:var(--faint);cursor:default">搜索服务不可达</div>`);
-    });
+  // 输入时立即使上次结果失效，不能等防抖结束后才更新序号。
+  let debounce = 0;
+  let enterSeq: number | null = null;
+  const invalidate = (): void => {
+    window.clearTimeout(debounce);
+    seq++;
+    enterSeq = null;
+    hits = [];
+    active = -1;
   };
 
-  const search = (): void => {
+  const search = async (q: string, id: number): Promise<void> => {
+    for (const remote of [false, true]) {
+      try {
+        const r = await marketApi.search(q, limit, o.kinds, remote);
+        if (id !== seq || o.input.value.trim() !== q) return;
+        // 拼音已在行情库命中时直接使用，避免外部联想改写顺序或吞掉点击。
+        if (remote && hits.length && !r.items.length) return;
+        hits = r.items;
+        if (hits.length) {
+          drawWithChg(hits.map(u => itemHtml(u, o.tail?.(u))).join(""), hits, id);
+          if (enterSeq === id && document.activeElement === o.input) {
+            itemsOf()[0]?.click();
+            return;
+          }
+          if (hits.length >= limit || /^[a-z]+$/i.test(q)) return;
+        } else if (remote) {
+          draw('<div class="sitem">未找到匹配标的</div>');
+        }
+      } catch {
+        if (id !== seq || o.input.value.trim() !== q) return;
+        if (remote && !hits.length) draw('<div class="sitem">搜索服务不可达，请检查网络后重试</div>');
+      }
+    }
+  };
+
+  const schedule = (): void => {
+    invalidate();
     const q = o.input.value.trim();
     if (!q) { drawHist(); return; }
-    const mySeq = ++seq;
-    void marketApi.search(q, limit, o.kinds, false).then((r) => {
-      if (mySeq !== seq) return;
-      hits = r.items;
-      if (hits.length) {
-        drawWithChg(hits.map((u) => itemHtml(u, o.tail?.(u))).join(""), hits, mySeq);
-        if (hits.length >= limit) return;
-      } else {
-        draw(`<div class="sitem" style="color:var(--faint);cursor:default">搜索中…</div>`);
-      }
-      supplement(q, mySeq);
-    }).catch(() => {
-      if (mySeq === seq) supplement(q, mySeq);
-    });
+    draw('<div class="sitem">搜索中…</div>');
+    const id = seq;
+    debounce = window.setTimeout(() => void search(q, id), 120);
   };
-
-  let debounce = 0;
-  o.input.addEventListener("input", () => {
-    window.clearTimeout(debounce);
-    debounce = window.setTimeout(search, 120);
-  });
-  o.input.addEventListener("focus", () => { if (!o.input.value.trim()) drawHist(); });
+  o.input.addEventListener("input", schedule);
+  o.input.addEventListener("focus", schedule);
+  o.input.addEventListener("blur", () => { enterSeq = null; });
   o.input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();                     // 不让光标在输入框里乱跳
+      e.preventDefault();
       step(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
     if (e.key === "Enter") {
+      e.preventDefault();
       const els = itemsOf();
-      const f = (active >= 0 && els[active]) || els[0];
+      const f = els[active] ?? els[0];
       if (f) f.click();
+      else if (o.input.value.trim()) enterSeq = seq;
     }
-    if (e.key === "Escape") o.setVisible?.(false);
+    if (e.key === "Escape") {
+      enterSeq = null;
+      o.setVisible?.(false);
+    }
   });
   /* 鼠标悬停同步键盘选中，避免「指着一行、回车却开了第一行」 */
   o.list.addEventListener("mousemove", (e) => {
@@ -235,6 +242,7 @@ export function stockSearch(o: StockSearchOpts): StockSearchHandle {
       symbol: it.dataset.c!, name: it.dataset.n || it.dataset.c!,
       kind: (it.dataset.k || "stock") as PickHit["kind"], sub: it.dataset.sub || null,
     };
+    invalidate();
     saveHist(u);
     o.onPick(u);
   });
